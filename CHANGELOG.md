@@ -1,5 +1,10 @@
 # Changelog
 
+## [2.15.2] - 2026-12-07
+
+### Changes
+- Release version bump.
+
 ## [Unreleased]
 
 ### Fixed
