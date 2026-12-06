@@ -37,7 +37,12 @@ def test_nav_labels_read_workbench_and_hub():
         assert 'root.currentView === "Updates"' in source
 
     assert 'navigationChanged("Updates")' in top_bar
-    assert 'navigationChanged("Quick Copy")' in top_bar
+    assert 'navigationChanged("QuickCopy")' in top_bar
+    # Nav handlers must only emit; assigning root.currentView destroys the
+    # binding to window.currentView and freezes the tab highlight.
+    assert "root.currentView = " not in top_bar
+    assert "root.currentView = " not in sidebar
+    assert 'navigationChanged("QuickCopy")' in sidebar
 
 
 def test_top_bar_has_no_text_snap_tab():

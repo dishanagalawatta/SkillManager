@@ -97,16 +97,30 @@ ComboBox {
         }
     }
 
-    indicator: Image {
+    // The asset is white-filled; recolour it or it disappears on the
+    // light-mode white pill (see GlassDropdown.qml).
+    indicator: Item {
         x: control.width - width - control.rightPadding - 2
         y: control.topPadding + ((control.height - control.topPadding - control.bottomPadding) - height) / 2
         width: 16
         height: 16
-        source: AppController.ui_controller.getAssetUri("ui/dropdown-arrow-icon.svg")
-        sourceSize.width: 32
-        fillMode: Image.PreserveAspectFit
-        smooth: true
         visible: !control.iconOnlyMode
+
+        Image {
+            id: dropdownArrow
+            anchors.fill: parent
+            source: AppController.ui_controller.getAssetUri("ui/dropdown-arrow-icon.svg")
+            sourceSize.width: 32
+            fillMode: Image.PreserveAspectFit
+            smooth: true
+            visible: false
+        }
+
+        ColorOverlay {
+            anchors.fill: parent
+            source: dropdownArrow
+            color: Theme.iconLabel
+        }
     }
 
     property bool iconOnlyMode: false

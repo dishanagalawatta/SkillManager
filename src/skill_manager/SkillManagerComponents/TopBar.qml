@@ -129,11 +129,11 @@ Rectangle {
                 visible: true
                 showLabel: root._topPhase < 2
                 Layout.alignment: Qt.AlignVCenter
-                active: root.currentView === "Quick Copy" || root.currentView === "QuickCopy"
-                onClicked: (mouse) => { 
-                    root.currentView = "Quick Copy"; 
-                    root.navigationChanged("Quick Copy") 
-                }
+                active: root.currentView === "QuickCopy"
+                // Navigation is owned by Main.navigateTo(); assigning
+                // root.currentView here would destroy the binding to
+                // window.currentView and freeze the tab highlight.
+                onClicked: (mouse) => root.navigationChanged("QuickCopy")
             }
 
             TopBarButton {
@@ -144,10 +144,7 @@ Rectangle {
                 showLabel: root._topPhase < 2
                 Layout.alignment: Qt.AlignVCenter
                 active: root.currentView === "Library"
-                onClicked: (mouse) => { 
-                    root.currentView = "Library"
-                    root.navigationChanged("Library") 
-                }
+                onClicked: (mouse) => root.navigationChanged("Library")
             }
 
             TopBarButton {
@@ -159,7 +156,7 @@ Rectangle {
                 showLabel: root._topPhase < 2
                 Layout.alignment: Qt.AlignVCenter
                 active: root.currentView === "Updates"
-                onClicked: (mouse) => { root.currentView = "Updates"; root.navigationChanged("Updates") }
+                onClicked: (mouse) => root.navigationChanged("Updates")
             }
 
             TopBarButton {
@@ -170,7 +167,7 @@ Rectangle {
                 showLabel: root._topPhase < 2
                 Layout.alignment: Qt.AlignVCenter
                 active: root.currentView === "Settings"
-                onClicked: (mouse) => { root.currentView = "Settings"; root.navigationChanged("Settings") }
+                onClicked: (mouse) => root.navigationChanged("Settings")
             }
 
             Item { Layout.fillWidth: true }
@@ -258,7 +255,7 @@ Rectangle {
                         text: "Settings"
                         iconSource: AppController.ui_controller.getAssetUri("ui/settings-icon.svg")
                         visible: root.currentView !== "Settings"
-                        onTriggered: { root.currentView = "Settings"; root.navigationChanged("Settings") }
+                        onTriggered: root.navigationChanged("Settings")
                     }
                 }
             }
@@ -286,7 +283,7 @@ Rectangle {
                 }
 
                 onDebouncedTextChanged: (text) => {
-                    if (root.currentView === "Quick Copy" || root.currentView === "QuickCopy") {
+                    if (root.currentView === "QuickCopy") {
                         AppController.quickCopyModel.filterText = text
                     } else if (root.currentView === "Library") {
                         AppController.libraryModel.filterText = text
@@ -296,7 +293,7 @@ Rectangle {
                 Connections {
                     target: root
                     function onCurrentViewChanged() {
-                        if (root.currentView === "Quick Copy" || root.currentView === "QuickCopy") {
+                        if (root.currentView === "QuickCopy") {
                             topSearchInput.text = AppController.quickCopyModel.filterText
                         } else if (root.currentView === "Library") {
                             topSearchInput.text = AppController.libraryModel.filterText

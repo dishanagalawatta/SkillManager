@@ -114,12 +114,9 @@ Rectangle {
             iconSource: AppController.ui_controller.getAssetUri("ui/lightning-icon.svg")
             labelText: "Workbench"
             collapsed: root.isCollapsed
-            active: root.currentView === "Quick Copy"
-            onClicked: (mouse) => { 
-                console.log("Sidebar: Workbench clicked")
-                root.currentView = "Quick Copy"; 
-                root.navigationChanged("Quick Copy") 
-            }
+            active: root.currentView === "QuickCopy"
+            // Navigation is owned by Main.navigateTo(); see TopBar.qml.
+            onClicked: (mouse) => root.navigationChanged("QuickCopy")
         }
 
         SidebarButton {
@@ -127,10 +124,7 @@ Rectangle {
             labelText: "Library"
             collapsed: root.isCollapsed
             active: root.currentView === "Library"
-            onClicked: (mouse) => { 
-                root.currentView = "Library"
-                root.navigationChanged("Library") 
-            }
+            onClicked: (mouse) => root.navigationChanged("Library")
         }
 
         SidebarButton {
@@ -138,7 +132,7 @@ Rectangle {
             labelText: "Hub"
             collapsed: root.isCollapsed
             active: root.currentView === "Updates"
-            onClicked: (mouse) => { root.currentView = "Updates"; root.navigationChanged("Updates") }
+            onClicked: (mouse) => root.navigationChanged("Updates")
         }
 
         SidebarButton {
@@ -146,7 +140,7 @@ Rectangle {
             labelText: "Settings"
             collapsed: root.isCollapsed
             active: root.currentView === "Settings"
-            onClicked: (mouse) => { root.currentView = "Settings"; root.navigationChanged("Settings") }
+            onClicked: (mouse) => root.navigationChanged("Settings")
         }
     }
 }

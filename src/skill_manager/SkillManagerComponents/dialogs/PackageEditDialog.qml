@@ -397,17 +397,31 @@ Dialog {
                                         }
                                     }
 
-                                    indicator: Image {
+                                    // The asset is white-filled; recolour it or
+                                    // it disappears on the light-mode pill.
+                                    indicator: Item {
                                         x: typeCombo.width - width - 12
                                         y: (typeCombo.height - height) / 2
                                         width: 14
                                         height: 14
-                                        source: AppController.ui_controller.getAssetUri("ui/dropdown-arrow-icon.svg")
-                                        sourceSize.width: 28
-                                        sourceSize.height: 28
-                                        fillMode: Image.PreserveAspectFit
-                                        smooth: true
-                                        opacity: 0.8
+
+                                        Image {
+                                            id: typeArrow
+                                            anchors.fill: parent
+                                            source: AppController.ui_controller.getAssetUri("ui/dropdown-arrow-icon.svg")
+                                            sourceSize.width: 28
+                                            sourceSize.height: 28
+                                            fillMode: Image.PreserveAspectFit
+                                            smooth: true
+                                            visible: false
+                                        }
+
+                                        ColorOverlay {
+                                            anchors.fill: parent
+                                            source: typeArrow
+                                            color: Theme.iconLabel
+                                            opacity: 0.8
+                                        }
                                     }
                                     
                                     background: Rectangle {
