@@ -2,11 +2,6 @@
 
 ## [2.15.2] - 2026-12-07
 
-### Changes
-- Release version bump.
-
-## [Unreleased]
-
 ### Fixed
 - **The Workbench tab did not switch views.** The top-bar button emitted `"Quick Copy"` (with a space) while the cached-view host is keyed `"QuickCopy"`, so `viewLoader.show()` missed and Library content stayed on screen behind a highlighted Workbench tab. Navigation now normalises the key, so a display label can never miss the registry again.
 - **The tab highlight could go stale.** Clicking a tab assigned `currentView` on the top bar itself, which destroyed its binding to `window.currentView`; a later keyboard or controller navigation (Alt+1–4, the snap auto-switch) moved the content but left the old tab highlighted. Handlers now only emit, and `viewTransitionTimer` writes the controller instead of `window.currentView`, so the binding survives.
