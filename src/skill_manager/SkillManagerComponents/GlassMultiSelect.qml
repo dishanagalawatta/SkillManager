@@ -142,16 +142,30 @@ Item {
                 elide: Text.ElideRight
             }
 
-            Image {
+            // The asset is white-filled; recolour it or it disappears on the
+            // light-mode white pill (see GlassDropdown.qml).
+            Item {
                 Layout.preferredWidth: 16
                 Layout.preferredHeight: 16
-                source: AppController.ui_controller.getAssetUri("ui/dropdown-arrow-icon.svg")
-                sourceSize.width: 32
-                sourceSize.height: 32
-                fillMode: Image.PreserveAspectFit
-                smooth: true
-                visible: !root.iconOnlyMode
                 Layout.alignment: Qt.AlignVCenter
+                visible: !root.iconOnlyMode
+
+                Image {
+                    id: dropdownArrow
+                    anchors.fill: parent
+                    source: AppController.ui_controller.getAssetUri("ui/dropdown-arrow-icon.svg")
+                    sourceSize.width: 32
+                    sourceSize.height: 32
+                    fillMode: Image.PreserveAspectFit
+                    smooth: true
+                    visible: false
+                }
+
+                ColorOverlay {
+                    anchors.fill: parent
+                    source: dropdownArrow
+                    color: Theme.iconLabel
+                }
             }
         }
     }

@@ -195,14 +195,20 @@ Window {
         }
     }
 
+    // Registry keys are the persisted view names ("QuickCopy"), but callers
+    // sometimes pass the display label ("Quick Copy"). Normalise here so a
+    // stray space can never turn navigation into a silent no-op.
+    function viewKey(view) {
+        return String(view || "").replace(/\s+/g, "")
+    }
+
     function navigateTo(view) {
-        if (viewLoader.isShowing(view)) return
+        var key = viewKey(view)
+        if (viewLoader.isShowing(key)) return
         if (viewLoader.item && typeof viewLoader.item.cleanup === "function") {
             viewLoader.item.cleanup()
         }
-        AppController.ui_controller.currentView = view
-        viewTransitionTimer.pendingSource = ""
-        viewTransitionTimer.pendingView = view
+        viewTransitionTimer.pendingView = key
         viewTransitionTimer.start()
     }
 
@@ -267,17 +273,15 @@ Window {
         interval: 50
         repeat: false
         property string pendingView: ""
-        property string pendingSource: ""
         onTriggered: {
-            if (pendingView !== "") {
-                window.currentView = pendingView
-                pendingView = ""
-            } else if (pendingSource !== "") {
-                // Kept for callers that only know a source path; the cached
-                // host addresses views by name.
-                pendingSource = ""
-                viewLoader.show(window.currentView)
-            }
+            if (pendingView === "") return
+            var view = pendingView
+            pendingView = ""
+            // Write the controller, not window.currentView: assigning the
+            // window property would destroy its binding to the controller and
+            // block navigation from the command channel and snap controller.
+            AppController.ui_controller.currentView = view
+            viewLoader.show(view)
         }
     }
 
@@ -459,24 +463,28 @@ Window {
 
                     Loader {
                         id: workbenchView
+                        objectName: "workbenchViewLoader"
                         anchors.fill: parent
                         visible: false
                     }
 
                     Loader {
                         id: libraryView
+                        objectName: "libraryViewLoader"
                         anchors.fill: parent
                         visible: false
                     }
 
                     Loader {
                         id: hubView
+                        objectName: "hubViewLoader"
                         anchors.fill: parent
                         visible: false
                     }
 
                     Loader {
                         id: settingsView
+                        objectName: "settingsViewLoader"
                         anchors.fill: parent
                         visible: false
                     }

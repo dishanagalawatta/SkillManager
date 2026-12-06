@@ -57,7 +57,14 @@ def test_host_resets_every_cached_view_on_shutdown():
 def test_navigation_uses_view_names_not_sources():
     main = _read("Main.qml")
 
-    assert "if (viewLoader.isShowing(view)) return" in main
+    assert "if (viewLoader.isShowing(key)) return" in main
+    # Navigation normalises the key so a display label ("Quick Copy") can
+    # never miss the "QuickCopy" registry entry again.
+    assert r'String(view || "").replace(/\s+/g, "")' in main
+    # The timer must write the controller, not window.currentView: assigning
+    # the window property destroys its binding and freezes the tab highlight.
+    assert "window.currentView = pendingView" not in main
+    assert "AppController.ui_controller.currentView = view" in main
     assert "viewLoader.source.toString().indexOf(" not in main
 
 

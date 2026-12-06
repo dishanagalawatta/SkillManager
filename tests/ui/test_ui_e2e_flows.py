@@ -89,6 +89,10 @@ def test_ui_comprehensive_flow(qtbot, qml_engine, app_controller, setup_controll
     qapp.processEvents()
     qtbot.wait(100)
     assert app_controller.ui.currentView == "Library"
+    # The controller alone is not enough: the cached view host must flip too.
+    library_loader = root.findChild(QQuickItem, "libraryViewLoader")
+    assert library_loader is not None
+    qtbot.waitUntil(lambda: library_loader.property("visible") is True, timeout=2000)
 
     # --- 2. Search Filtering ---
     # Wait for async Loader to finish creating TopBar
@@ -122,6 +126,13 @@ def test_ui_comprehensive_flow(qtbot, qml_engine, app_controller, setup_controll
     qapp.processEvents()
     qtbot.wait(100)
     assert app_controller.ui.currentView == "QuickCopy"
+    # Regression: the Workbench button used to emit "Quick Copy" (with a
+    # space), which missed the "QuickCopy" registry key, so the tab
+    # highlighted while the Library view stayed on screen.
+    workbench_loader = root.findChild(QQuickItem, "workbenchViewLoader")
+    assert workbench_loader is not None
+    qtbot.waitUntil(lambda: workbench_loader.property("visible") is True, timeout=2000)
+    assert library_loader.property("visible") is False
 
     # Ensure model has data
     assert app_controller.quickCopyModel.rowCount() > 0
@@ -181,6 +192,9 @@ def test_ui_updates_flow(qtbot, qml_engine, app_controller, setup_controller_dat
     assert nav_updates is not None
     nav_updates.clicked.emit()
     qapp.processEvents()
+    # Navigation is applied by viewTransitionTimer (50 ms) so the outgoing
+    # view can clean up first.
+    qtbot.wait(100)
     assert app_controller.ui.currentView == "Updates"
 
     # --- 2. Check Lists ---

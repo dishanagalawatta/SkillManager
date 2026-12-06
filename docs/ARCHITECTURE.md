@@ -606,6 +606,13 @@ was the lag felt when flipping between Workbench and Library.
 
 - `viewLoader.show(view)` — loads the target if it has never been visited,
   calls its `activate()` when it already exists, hides the rest.
+- `navigateTo(view)` is the only entry point. It normalises the key
+  (`"Quick Copy"` → `"QuickCopy"`) because the registry is keyed by the
+  persisted view names, then lets `viewTransitionTimer` write
+  `ui_controller.currentView` and call `show()`. QML must never assign
+  `window.currentView`: that destroys its binding to the controller, after
+  which only `navigateTo()` can move the view, and top-bar handlers must
+  never assign their own `currentView` or the tab highlight goes stale.
 - `cleanup()` on leave detaches the list models (clearing `cacheBuffer` first,
   per the incubation contract in §10) so hidden views hold no delegates.
 - `activate()` re-attaches them on return; the pair is pinned by
@@ -613,12 +620,13 @@ was the lag felt when flipping between Workbench and Library.
 
 ```mermaid
 flowchart TD
-    Nav["navigateTo(view)"] --> Same{"already showing?"}
+    Nav["navigateTo(view)"] --> Key["viewKey(view)<br/>strip whitespace"]
+    Key --> Same{"already showing?"}
     Same -->|yes| Noop["no-op"]
     Same -->|no| Clean["outgoing.cleanup()<br/>cacheBuffer = 0, model = null"]
     Clean --> Timer["viewTransitionTimer (50 ms)"]
-    Timer --> Show["window.currentView = view"]
-    Show --> Host["viewLoader.show(view)"]
+    Timer --> Set["ui_controller.currentView = view<br/>(window.currentView binding follows)"]
+    Set --> Host["viewLoader.show(view)"]
     Host --> First{"loader.status == Null?"}
     First -->|yes| Load["loader.source = views/View.qml<br/>(construction, once)"]
     First -->|no| Activate["item.activate()<br/>(re-attach models)"]
