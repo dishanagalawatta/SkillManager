@@ -27,7 +27,7 @@ jobs:
       - name: Install uv
         # Security: no enable-cache here — caching on tag-push release events
         # admits poisoned caches into release artifacts (setup-uv 'auto' omits it).
-        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
       - name: Set up Python 3.12
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -85,7 +85,7 @@ jobs:
       - name: Install uv
         # Security: no enable-cache here — caching on tag-push release events
         # admits poisoned caches into release artifacts (setup-uv 'auto' omits it).
-        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
       - name: Set up Python 3.12
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -187,7 +187,7 @@ jobs:
           cat dist/SHA256SUMS
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
         with:
           tag_name: ${{ github.ref_name }}
           name: SkillManager ${{ steps.version.outputs.VERSION }}
