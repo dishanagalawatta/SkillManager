@@ -23,9 +23,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use gtk4::prelude::*;
+use relm4::adw::prelude::*;
 use relm4::prelude::*;
 use sm_domain::ClipboardPort;
 
+use crate::library_model::CollectionRow;
 use crate::settings_model::{ProjectRow, SNAP_COMMAND, SettingsSource, hotkey_guidance};
 use crate::tasks_model::{TaskRow, TasksSource};
 
@@ -48,6 +50,12 @@ pub enum SettingsMsg {
     TasksProjectChanged(u32),
     TaskToggled(String),
     AddTask(String),
+    CreateCollection(String),
+    DeleteCollection(String),
+    CollectionChanged(u32),
+    AssignProjectIdxChanged(u32),
+    AssignSelectedClicked,
+    UnassignProject(String),
 }
 
 pub struct Settings {
@@ -66,6 +74,15 @@ pub struct Settings {
     tasks_list: gtk4::ListBox,
     tasks_dropdown: gtk4::DropDown,
     task_entry: gtk4::Entry,
+    collections: Vec<CollectionRow>,
+    selected_collection: usize,
+    assign_projects: Vec<ProjectRow>,
+    assign_project_idx: usize,
+    collections_list: gtk4::ListBox,
+    members_list: gtk4::ListBox,
+    collections_dropdown: gtk4::DropDown,
+    assign_dropdown: gtk4::DropDown,
+    collection_entry: gtk4::Entry,
 }
 
 impl Settings {
@@ -93,6 +110,163 @@ impl Settings {
             None => Vec::new(),
         };
         fill_tasks(&self.tasks_list, &self.tasks_rows, sender);
+    }
+
+    fn refresh_collections(&mut self, sender: &relm4::Sender<SettingsMsg>) {
+        self.collections = self.source.collections();
+        if self.selected_collection >= self.collections.len() {
+            self.selected_collection = self.collections.len().saturating_sub(1);
+        }
+        self.assign_projects = self.source.projects();
+        fill_collections(
+            &self.collections_list,
+            &self.collections,
+            &*self.source,
+            sender,
+        );
+        let collection_labels: Vec<String> =
+            self.collections.iter().map(|c| c.name.clone()).collect();
+        fill_dropdown(
+            &self.collections_dropdown,
+            &collection_labels,
+            self.selected_collection,
+        );
+        let project_labels: Vec<String> = self
+            .assign_projects
+            .iter()
+            .map(|p| p.name.clone())
+            .collect();
+        fill_dropdown(
+            &self.assign_dropdown,
+            &project_labels,
+            self.assign_project_idx,
+        );
+        self.refresh_members(sender);
+    }
+
+    fn refresh_members(&mut self, sender: &relm4::Sender<SettingsMsg>) {
+        let members = match self.collections.get(self.selected_collection) {
+            Some(collection) => self.source.collection_projects(&collection.id),
+            None => Vec::new(),
+        };
+        fill_members(&self.members_list, &members, sender);
+    }
+}
+
+/// (Re)build a dropdown's model from `labels`, selecting `selected`
+/// (clamped).
+fn fill_dropdown(dropdown: &gtk4::DropDown, labels: &[String], selected: usize) {
+    let label_refs: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
+    let string_list = gtk4::StringList::new(&label_refs);
+    dropdown.set_model(Some(&string_list));
+    if !labels.is_empty() {
+        dropdown.set_selected(selected.min(labels.len() - 1) as u32);
+    }
+}
+
+/// One collection row: name + member count, trailing Delete button.
+fn collection_row_widget(
+    collection: &CollectionRow,
+    member_count: usize,
+    sender: &relm4::Sender<SettingsMsg>,
+) -> gtk4::ListBoxRow {
+    let content = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    content.set_margin_start(12);
+    content.set_margin_end(12);
+    content.set_margin_top(6);
+    content.set_margin_bottom(6);
+
+    let text_box = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+    text_box.set_hexpand(true);
+    let name_label = gtk4::Label::new(None);
+    name_label.set_text(&collection.name);
+    name_label.set_xalign(0.0);
+    name_label.set_hexpand(true);
+    name_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    name_label.add_css_class("sm-skill-name");
+    let count_label = gtk4::Label::new(None);
+    count_label.set_text(&format!("{member_count} projects"));
+    count_label.set_xalign(0.0);
+    count_label.add_css_class("caption");
+    count_label.add_css_class("sm-page-subtitle");
+    text_box.append(&name_label);
+    text_box.append(&count_label);
+    content.append(&text_box);
+
+    let delete_button = gtk4::Button::new();
+    delete_button.set_label("Delete");
+    delete_button.set_valign(gtk4::Align::Center);
+    let accessible = format!("Delete collection {}", collection.name);
+    delete_button.set_tooltip_text(Some(&accessible));
+    delete_button.update_property(&[gtk4::accessible::Property::Label(&accessible)]);
+    let collection_id = collection.id.clone();
+    let button_sender = sender.clone();
+    delete_button.connect_clicked(move |_| {
+        button_sender.emit(SettingsMsg::DeleteCollection(collection_id.clone()));
+    });
+    content.append(&delete_button);
+
+    let row = gtk4::ListBoxRow::new();
+    row.set_child(Some(&content));
+    row.set_focusable(true);
+    row
+}
+
+fn fill_collections(
+    list: &gtk4::ListBox,
+    collections: &[CollectionRow],
+    source: &dyn SettingsSource,
+    sender: &relm4::Sender<SettingsMsg>,
+) {
+    clear_list(list);
+    for collection in collections {
+        let count = source.collection_projects(&collection.id).len();
+        list.append(&collection_row_widget(collection, count, sender));
+    }
+}
+
+/// One collection-member row: project name + Remove button.
+fn member_row_widget(
+    project: &ProjectRow,
+    sender: &relm4::Sender<SettingsMsg>,
+) -> gtk4::ListBoxRow {
+    let content = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    content.set_margin_start(12);
+    content.set_margin_end(12);
+    content.set_margin_top(6);
+    content.set_margin_bottom(6);
+
+    let name_label = gtk4::Label::new(None);
+    name_label.set_text(&project.name);
+    name_label.set_xalign(0.0);
+    name_label.set_hexpand(true);
+    name_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    name_label.add_css_class("sm-skill-name");
+    content.append(&name_label);
+
+    let remove_button = gtk4::Button::new();
+    remove_button.set_label("Remove");
+    remove_button.set_valign(gtk4::Align::Center);
+    let accessible = format!("Remove project {}", project.name);
+    remove_button.set_tooltip_text(Some(&accessible));
+    remove_button.update_property(&[gtk4::accessible::Property::Label(&accessible)]);
+    let project_id = project.id.clone();
+    let button_sender = sender.clone();
+    remove_button.connect_clicked(move |_| {
+        button_sender.emit(SettingsMsg::UnassignProject(project_id.clone()));
+    });
+    content.append(&remove_button);
+
+    let row = gtk4::ListBoxRow::new();
+    row.set_child(Some(&content));
+    row.set_focusable(true);
+    row
+}
+
+fn fill_members(list: &gtk4::ListBox, members: &[ProjectRow], sender: &relm4::Sender<SettingsMsg>) {
+    clear_list(list);
+    for member in members {
+        list.append(&member_row_widget(member, sender));
     }
 }
 
@@ -267,90 +441,127 @@ impl SimpleComponent for Settings {
 
                 gtk::Box {
                     set_orientation: gtk::Orientation::Vertical,
-                    set_spacing: 18,
+                    set_spacing: 24,
 
                     // --- Projects ---
-                    gtk::Box {
-                        set_orientation: gtk::Orientation::Vertical,
-                        set_spacing: 8,
-
-                        gtk::Label {
-                            set_label: "Projects",
-                            set_xalign: 0.0,
-                            add_css_class: "title-3",
-                        },
-                        gtk::Box {
+                    adw::PreferencesGroup {
+                        set_title: "Projects",
+                        add = &gtk::Box {
                             set_orientation: gtk::Orientation::Vertical,
-                            set_spacing: 4,
-                            #[local_ref]
-                            projects_box -> gtk::ListBox {}
-                        },
-                        gtk::Button {
-                            set_label: "Add Project…",
-                            set_halign: gtk::Align::Start,
-                            set_tooltip_text: Some("Choose a project folder to add"),
-                            connect_clicked[sender] => move |_| {
-                                sender.input(SettingsMsg::OpenFolderPicker);
+                            set_spacing: 8,
+
+                            gtk::Box {
+                                set_orientation: gtk::Orientation::Vertical,
+                                set_spacing: 4,
+                                #[local_ref]
+                                projects_box -> gtk::ListBox {}
+                            },
+                            gtk::Button {
+                                set_label: "Add Project…",
+                                set_halign: gtk::Align::Start,
+                                set_tooltip_text: Some("Choose a project folder to add"),
+                                connect_clicked[sender] => move |_| {
+                                    sender.input(SettingsMsg::OpenFolderPicker);
+                                },
                             },
                         },
                     },
 
-                    gtk::Separator {},
+                    // --- Collections ---
+                    adw::PreferencesGroup {
+                        set_title: "Collections",
+                        add = &gtk::Box {
+                            set_orientation: gtk::Orientation::Vertical,
+                            set_spacing: 8,
+
+                            gtk::Box {
+                                set_orientation: gtk::Orientation::Vertical,
+                                set_spacing: 4,
+                                #[local_ref]
+                                collections_box -> gtk::ListBox {}
+                            },
+                            gtk::Box {
+                                set_orientation: gtk::Orientation::Horizontal,
+                                set_spacing: 8,
+
+                                #[local_ref]
+                                collection_entry -> gtk::Entry {},
+                                #[local_ref]
+                                create_collection_box -> gtk::Box {},
+                            },
+                            gtk::Box {
+                                set_orientation: gtk::Orientation::Horizontal,
+                                set_spacing: 8,
+
+                                #[local_ref]
+                                collections_dropdown -> gtk::DropDown {},
+                                #[local_ref]
+                                assign_project_dropdown -> gtk::DropDown {},
+                                gtk::Button {
+                                    set_label: "Add project",
+                                    set_tooltip_text: Some("Add the chosen project to the chosen collection"),
+                                    connect_clicked[sender] => move |_| {
+                                        sender.input(SettingsMsg::AssignSelectedClicked);
+                                    },
+                                },
+                            },
+                            gtk::Box {
+                                set_orientation: gtk::Orientation::Vertical,
+                                set_spacing: 4,
+                                #[local_ref]
+                                collection_members_box -> gtk::ListBox {}
+                            },
+                        },
+                    },
 
                     // --- Keyboard Shortcuts ---
-                    gtk::Box {
-                        set_orientation: gtk::Orientation::Vertical,
-                        set_spacing: 8,
+                    adw::PreferencesGroup {
+                        set_title: "Keyboard Shortcuts",
+                        add = &gtk::Box {
+                            set_orientation: gtk::Orientation::Vertical,
+                            set_spacing: 8,
 
-                        gtk::Label {
-                            set_label: "Keyboard Shortcuts",
-                            set_xalign: 0.0,
-                            add_css_class: "title-3",
-                        },
-                        gtk::Label {
-                            set_label: &model.hotkey_text,
-                            set_xalign: 0.0,
-                            set_wrap: true,
-                            set_justify: gtk::Justification::Left,
-                        },
-                        gtk::Button {
-                            set_label: "Copy command",
-                            set_halign: gtk::Align::Start,
-                            set_tooltip_text: Some("Copy the GNOME custom-shortcut command"),
-                            connect_clicked[sender] => move |_| {
-                                sender.input(SettingsMsg::CopySnapCommand);
+                            gtk::Label {
+                                set_label: &model.hotkey_text,
+                                set_xalign: 0.0,
+                                set_wrap: true,
+                                set_justify: gtk::Justification::Left,
+                            },
+                            gtk::Button {
+                                set_label: "Copy command",
+                                set_halign: gtk::Align::Start,
+                                set_tooltip_text: Some("Copy the GNOME custom-shortcut command"),
+                                connect_clicked[sender] => move |_| {
+                                    sender.input(SettingsMsg::CopySnapCommand);
+                                },
                             },
                         },
                     },
 
-                    gtk::Separator {},
-
                     // --- Project Tasks ---
-                    gtk::Box {
-                        set_orientation: gtk::Orientation::Vertical,
-                        set_spacing: 8,
-
-                        gtk::Label {
-                            set_label: "Project Tasks",
-                            set_xalign: 0.0,
-                            add_css_class: "title-3",
-                        },
-                        #[local_ref]
-                        tasks_dropdown -> gtk::DropDown {},
-                        gtk::Box {
+                    adw::PreferencesGroup {
+                        set_title: "Project Tasks",
+                        add = &gtk::Box {
                             set_orientation: gtk::Orientation::Vertical,
-                            set_spacing: 4,
-                            #[local_ref]
-                            tasks_box -> gtk::ListBox {}
-                        },
-                        gtk::Box {
-                            set_orientation: gtk::Orientation::Horizontal,
                             set_spacing: 8,
 
                             #[local_ref]
-                            task_entry -> gtk::Entry {},
-                            #[local_ref]
-                            add_task_box -> gtk::Box {},
+                            tasks_dropdown -> gtk::DropDown {},
+                            gtk::Box {
+                                set_orientation: gtk::Orientation::Vertical,
+                                set_spacing: 4,
+                                #[local_ref]
+                                tasks_box -> gtk::ListBox {}
+                            },
+                            gtk::Box {
+                                set_orientation: gtk::Orientation::Horizontal,
+                                set_spacing: 8,
+
+                                #[local_ref]
+                                task_entry -> gtk::Entry {},
+                                #[local_ref]
+                                add_task_box -> gtk::Box {},
+                            },
                         },
                     },
                 },
@@ -425,6 +636,81 @@ impl SimpleComponent for Settings {
         });
         add_task_box_widget.append(&add_button);
 
+        // Collections section widgets.
+        let collections = init.source.collections();
+        let assign_projects = init.source.projects();
+        let collections_list_widget = gtk4::ListBox::new();
+        collections_list_widget.set_selection_mode(gtk4::SelectionMode::None);
+        fill_collections(
+            &collections_list_widget,
+            &collections,
+            &*init.source,
+            sender.input_sender(),
+        );
+
+        let collections_dropdown_widget = {
+            let labels: Vec<String> = collections.iter().map(|c| c.name.clone()).collect();
+            let label_refs: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
+            let string_list = gtk4::StringList::new(&label_refs);
+            let dropdown = gtk4::DropDown::builder()
+                .model(&string_list)
+                .selected(0)
+                .build();
+            let dropdown_sender = sender.input_sender().clone();
+            dropdown.connect_notify(Some("selected"), move |dropdown, _param| {
+                dropdown_sender.emit(SettingsMsg::CollectionChanged(dropdown.selected()));
+            });
+            dropdown.update_property(&[gtk4::accessible::Property::Label("Collection")]);
+            dropdown.set_tooltip_text(Some("Collection to edit"));
+            dropdown
+        };
+        let assign_dropdown_widget = {
+            let labels: Vec<String> = assign_projects.iter().map(|p| p.name.clone()).collect();
+            let label_refs: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
+            let string_list = gtk4::StringList::new(&label_refs);
+            let dropdown = gtk4::DropDown::builder()
+                .model(&string_list)
+                .selected(0)
+                .build();
+            let dropdown_sender = sender.input_sender().clone();
+            dropdown.connect_notify(Some("selected"), move |dropdown, _param| {
+                dropdown_sender.emit(SettingsMsg::AssignProjectIdxChanged(dropdown.selected()));
+            });
+            dropdown.update_property(&[gtk4::accessible::Property::Label("Project to add")]);
+            dropdown.set_tooltip_text(Some("Project to add to the collection"));
+            dropdown
+        };
+
+        let collection_entry_widget = gtk4::Entry::new();
+        collection_entry_widget.set_placeholder_text(Some("New collection name…"));
+        collection_entry_widget.set_hexpand(true);
+        collection_entry_widget
+            .update_property(&[gtk4::accessible::Property::Label("New collection name")]);
+        let create_collection_box_widget = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+        {
+            let create_button = gtk4::Button::new();
+            create_button.set_label("Create collection");
+            create_button.set_tooltip_text(Some("Create a collection with this name"));
+            let entry_for_button = collection_entry_widget.clone();
+            let create_sender = sender.input_sender().clone();
+            create_button.connect_clicked(move |_| {
+                create_sender.emit(SettingsMsg::CreateCollection(
+                    entry_for_button.text().to_string(),
+                ));
+            });
+            create_collection_box_widget.append(&create_button);
+        }
+
+        let members_list_widget = gtk4::ListBox::new();
+        members_list_widget.set_selection_mode(gtk4::SelectionMode::None);
+        {
+            let members = match collections.first() {
+                Some(collection) => init.source.collection_projects(&collection.id),
+                None => Vec::new(),
+            };
+            fill_members(&members_list_widget, &members, sender.input_sender());
+        }
+
         let model = Settings {
             source: init.source,
             tasks: init.tasks,
@@ -439,6 +725,15 @@ impl SimpleComponent for Settings {
             tasks_list: tasks_box_widget.clone(),
             tasks_dropdown: tasks_dropdown_widget.clone(),
             task_entry: task_entry_widget.clone(),
+            collections,
+            selected_collection: 0,
+            assign_projects,
+            assign_project_idx: 0,
+            collections_list: collections_list_widget.clone(),
+            members_list: members_list_widget.clone(),
+            collections_dropdown: collections_dropdown_widget.clone(),
+            assign_dropdown: assign_dropdown_widget.clone(),
+            collection_entry: collection_entry_widget.clone(),
         };
 
         let projects_box = &projects_box_widget;
@@ -446,6 +741,12 @@ impl SimpleComponent for Settings {
         let tasks_dropdown = &tasks_dropdown_widget;
         let task_entry = &task_entry_widget;
         let add_task_box = &add_task_box_widget;
+        let collections_box = &collections_list_widget;
+        let collection_entry = &collection_entry_widget;
+        let create_collection_box = &create_collection_box_widget;
+        let collections_dropdown = &collections_dropdown_widget;
+        let assign_project_dropdown = &assign_dropdown_widget;
+        let collection_members_box = &members_list_widget;
         let widgets = view_output!();
 
         widgets
@@ -484,6 +785,7 @@ impl SimpleComponent for Settings {
                         self.status = format!("Removed {}.", name.as_deref().unwrap_or("project"));
                         self.refresh_projects(sender.input_sender());
                         self.refresh_tasks_projects(sender.input_sender());
+                        self.refresh_collections(sender.input_sender());
                     }
                     Err(error) => self.status = error,
                 }
@@ -533,6 +835,7 @@ impl SimpleComponent for Settings {
                 // failed" error still added the project row.
                 self.refresh_projects(sender.input_sender());
                 self.refresh_tasks_projects(sender.input_sender());
+                self.refresh_collections(sender.input_sender());
             }
             SettingsMsg::FolderPickFailed(error) => {
                 self.status = error;
@@ -565,6 +868,78 @@ impl SimpleComponent for Settings {
                         self.task_entry.set_text("");
                         self.status = format!("Added task '{}'.", title.trim());
                         self.refresh_tasks(sender.input_sender());
+                    }
+                    Err(error) => self.status = error,
+                }
+            }
+            SettingsMsg::CreateCollection(name) => match self.source.create_collection(&name) {
+                Ok(()) => {
+                    self.collection_entry.set_text("");
+                    self.status = format!("Created collection '{}'.", name.trim());
+                    self.refresh_collections(sender.input_sender());
+                }
+                Err(error) => self.status = error,
+            },
+            SettingsMsg::DeleteCollection(id) => {
+                let name = self
+                    .collections
+                    .iter()
+                    .find(|c| c.id == id)
+                    .map(|c| c.name.clone());
+                match self.source.delete_collection(&id) {
+                    Ok(()) => {
+                        self.status = format!(
+                            "Removed collection {}.",
+                            name.as_deref().unwrap_or("collection")
+                        );
+                        self.refresh_collections(sender.input_sender());
+                    }
+                    Err(error) => self.status = error,
+                }
+            }
+            SettingsMsg::CollectionChanged(index) => {
+                self.selected_collection = index as usize;
+                self.refresh_members(sender.input_sender());
+            }
+            SettingsMsg::AssignProjectIdxChanged(index) => {
+                self.assign_project_idx = index as usize;
+            }
+            SettingsMsg::AssignSelectedClicked => {
+                let collection = self.collections.get(self.selected_collection).cloned();
+                let project = self.assign_projects.get(self.assign_project_idx).cloned();
+                match (collection, project) {
+                    (Some(collection), Some(project)) => {
+                        match self.source.assign_project(&collection.id, &project.id) {
+                            Ok(()) => {
+                                self.status =
+                                    format!("Added {} to {}.", project.name, collection.name);
+                                self.refresh_collections(sender.input_sender());
+                            }
+                            Err(error) => self.status = error,
+                        }
+                    }
+                    _ => self.status = "No collection/project selected.".to_string(),
+                }
+            }
+            SettingsMsg::UnassignProject(project_id) => {
+                let Some(collection) = self.collections.get(self.selected_collection).cloned()
+                else {
+                    self.status = "No collection selected.".to_string();
+                    return;
+                };
+                let project_name = self
+                    .assign_projects
+                    .iter()
+                    .find(|p| p.id == project_id)
+                    .map(|p| p.name.clone());
+                match self.source.unassign_project(&collection.id, &project_id) {
+                    Ok(()) => {
+                        self.status = format!(
+                            "Removed {} from {}.",
+                            project_name.as_deref().unwrap_or("project"),
+                            collection.name
+                        );
+                        self.refresh_collections(sender.input_sender());
                     }
                     Err(error) => self.status = error,
                 }

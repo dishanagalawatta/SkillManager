@@ -346,6 +346,8 @@ mod tests {
             name: folder.to_string(),
             description: String::new(),
             project_id: None,
+            version: None,
+            tags: Vec::new(),
         }
     }
 
@@ -547,6 +549,8 @@ mod tests {
             name: "alpha".to_string(),
             description: String::new(),
             project_id: None,
+            version: None,
+            tags: Vec::new(),
         };
 
         let err = plan_surgical_sync(&[skill], &project).unwrap_err();

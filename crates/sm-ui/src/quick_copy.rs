@@ -19,13 +19,15 @@ use gtk4::prelude::*;
 use relm4::prelude::*;
 use sm_core::formats::ClientKind;
 
+use crate::commands_model::{CommandRow, CommandsSource};
 use crate::quick_copy_model::{
     QuickCopySource, QuickProjectRow, QuickSkillRow, copy_status_for, reference_for,
 };
 
-/// Initialisation payload: the data source the view reads through.
+/// Initialisation payload: the data sources the view reads through.
 pub struct QuickCopyInit {
     pub source: Box<dyn QuickCopySource>,
+    pub commands: Box<dyn CommandsSource>,
 }
 
 #[derive(Debug)]
@@ -36,10 +38,29 @@ pub enum QuickCopyMsg {
     ClientSelected(ClientKind),
     /// A row's "Copy" button was clicked (skill id).
     CopySkill(String),
+    /// A skill row was activated (index into current `skills`).
+    SkillActivated(u32),
+    /// Commands dropdown selection changed (index into commands).
+    CommandChanged(u32),
+    /// Create-command button clicked with the entry text.
+    CreateCommand(String),
+    /// "Add selected skill" button clicked.
+    AddSelectedSkillToCommand,
+    /// A command-skill row's Remove button clicked (skill id).
+    RemoveCommandSkill(String),
+    /// Deploy skill dropdown changed (index into `all_skills`).
+    DeploySkillChanged(u32),
+    /// Deploy project dropdown changed (index into `projects`).
+    DeployProjectChanged(u32),
+    /// Copy/Symlink pill changed (`true` = symlink).
+    DeployModeChanged(bool),
+    DeployCheckClicked,
+    DeployClicked,
 }
 
 pub struct QuickCopy {
     source: Box<dyn QuickCopySource>,
+    commands_source: Box<dyn CommandsSource>,
     projects: Vec<QuickProjectRow>,
     /// Skills of the currently selected project (mirrors the ListBox).
     skills: Vec<QuickSkillRow>,
@@ -47,6 +68,19 @@ pub struct QuickCopy {
     status: String,
     /// Kept so project changes can rebuild the rows in place.
     skills_list: gtk4::ListBox,
+    /// Format pill handles by kind (for the selected-accent class).
+    pills: Vec<(ClientKind, gtk4::ToggleButton)>,
+    /// Index into `skills` of the last activated/copied row.
+    selected_skill_idx: usize,
+    command_rows: Vec<CommandRow>,
+    selected_command: usize,
+    all_skills: Vec<QuickSkillRow>,
+    selected_deploy_skill: usize,
+    selected_deploy_project: usize,
+    deploy_symlink: bool,
+    command_skills_list: gtk4::ListBox,
+    commands_dropdown: gtk4::DropDown,
+    command_entry: gtk4::Entry,
 }
 
 impl QuickCopy {
@@ -55,6 +89,122 @@ impl QuickCopy {
             Some(project) => self.source.skills_for(&project.id),
             None => Vec::new(),
         }
+    }
+
+    fn selected_skill_id(&self) -> Option<String> {
+        self.skills
+            .get(self.selected_skill_idx)
+            .or_else(|| self.skills.first())
+            .map(|s| s.id.clone())
+    }
+
+    fn selected_command_row(&self) -> Option<&CommandRow> {
+        self.command_rows.get(self.selected_command)
+    }
+
+    fn refresh_commands(&mut self, sender: &relm4::Sender<QuickCopyMsg>) {
+        self.command_rows = self.commands_source.commands();
+        if self.selected_command >= self.command_rows.len() {
+            self.selected_command = self.command_rows.len().saturating_sub(1);
+        }
+        let labels: Vec<String> = self.command_rows.iter().map(|c| c.name.clone()).collect();
+        fill_dropdown(&self.commands_dropdown, &labels, self.selected_command);
+        self.refresh_command_skills(sender);
+    }
+
+    fn refresh_command_skills(&mut self, sender: &relm4::Sender<QuickCopyMsg>) {
+        let ids: Vec<String> = self
+            .selected_command_row()
+            .map(|c| c.skill_ids.clone())
+            .unwrap_or_default();
+        fill_command_skills(
+            &self.command_skills_list,
+            &ids,
+            &self.skills,
+            &self.all_skills,
+            sender,
+        );
+    }
+}
+
+/// Display name for a command skill id: looked up in the known skill
+/// lists, else the id shortened (first 8 chars). Pure.
+pub fn skill_display_name(
+    id: &str,
+    skills: &[QuickSkillRow],
+    all_skills: &[QuickSkillRow],
+) -> String {
+    skills
+        .iter()
+        .chain(all_skills.iter())
+        .find(|s| s.id == id)
+        .map(|s| s.name.clone())
+        .unwrap_or_else(|| id.chars().take(8).collect())
+}
+
+/// (Re)build a dropdown's model from `labels`, selecting `selected`
+/// (clamped). Empty labels leave an empty model.
+fn fill_dropdown(dropdown: &gtk4::DropDown, labels: &[String], selected: usize) {
+    let label_refs: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
+    let string_list = gtk4::StringList::new(&label_refs);
+    dropdown.set_model(Some(&string_list));
+    if !labels.is_empty() {
+        dropdown.set_selected(selected.min(labels.len() - 1) as u32);
+    }
+}
+
+/// One command-skill row: display name + Remove button.
+fn command_skill_row(
+    skill_id: &str,
+    display_name: &str,
+    sender: &relm4::Sender<QuickCopyMsg>,
+) -> gtk4::ListBoxRow {
+    let content = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    content.set_margin_start(12);
+    content.set_margin_end(12);
+    content.set_margin_top(6);
+    content.set_margin_bottom(6);
+
+    let name_label = gtk4::Label::new(None);
+    name_label.set_text(display_name);
+    name_label.set_xalign(0.0);
+    name_label.set_hexpand(true);
+    name_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    name_label.add_css_class("sm-skill-name");
+    content.append(&name_label);
+
+    let remove_button = gtk4::Button::new();
+    remove_button.set_label("Remove");
+    remove_button.set_valign(gtk4::Align::Center);
+    let accessible = format!("Remove {display_name} from command");
+    remove_button.set_tooltip_text(Some(&accessible));
+    remove_button.update_property(&[gtk4::accessible::Property::Label(&accessible)]);
+    let remove_id = skill_id.to_string();
+    let button_sender = sender.clone();
+    remove_button.connect_clicked(move |_| {
+        button_sender.emit(QuickCopyMsg::RemoveCommandSkill(remove_id.clone()));
+    });
+    content.append(&remove_button);
+
+    let row = gtk4::ListBoxRow::new();
+    row.set_child(Some(&content));
+    row.set_focusable(true);
+    row
+}
+
+fn fill_command_skills(
+    list: &gtk4::ListBox,
+    skill_ids: &[String],
+    skills: &[QuickSkillRow],
+    all_skills: &[QuickSkillRow],
+    sender: &relm4::Sender<QuickCopyMsg>,
+) {
+    while let Some(child) = list.first_child() {
+        list.remove(&child);
+    }
+    for skill_id in skill_ids {
+        let display = skill_display_name(skill_id, skills, all_skills);
+        list.append(&command_skill_row(skill_id, &display, sender));
     }
 }
 
@@ -66,6 +216,15 @@ fn skill_row(skill: &QuickSkillRow, sender: &relm4::Sender<QuickCopyMsg>) -> gtk
     content.set_margin_end(12);
     content.set_margin_top(6);
     content.set_margin_bottom(6);
+
+    // Leading icon tile (same treatment as Library rows).
+    let tile = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+    tile.add_css_class("sm-icon-tile");
+    tile.set_valign(gtk4::Align::Center);
+    let tile_icon = gtk4::Image::from_icon_name("text-x-generic-symbolic");
+    tile_icon.set_valign(gtk4::Align::Center);
+    tile_icon.set_accessible_role(gtk4::AccessibleRole::Presentation);
+    tile.append(&tile_icon);
 
     let text_box = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
     text_box.set_hexpand(true);
@@ -88,7 +247,14 @@ fn skill_row(skill: &QuickSkillRow, sender: &relm4::Sender<QuickCopyMsg>) -> gtk
     text_box.append(&path_label);
 
     let copy_button = gtk4::Button::new();
-    copy_button.set_label("Copy");
+    let copy_content = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    let copy_icon = gtk4::Image::from_icon_name("edit-copy-symbolic");
+    copy_icon.set_valign(gtk4::Align::Center);
+    copy_icon.set_accessible_role(gtk4::AccessibleRole::Presentation);
+    let copy_text = gtk4::Label::new(Some("Copy"));
+    copy_content.append(&copy_icon);
+    copy_content.append(&copy_text);
+    copy_button.set_child(Some(&copy_content));
     copy_button.set_valign(gtk4::Align::Center);
     copy_button.set_tooltip_text(Some(&format!("Copy reference for {}", skill.name)));
     // Visible text is just "Copy" (repeated on every row), so give each
@@ -101,6 +267,7 @@ fn skill_row(skill: &QuickSkillRow, sender: &relm4::Sender<QuickCopyMsg>) -> gtk
         button_sender.emit(QuickCopyMsg::CopySkill(skill_id.clone()));
     });
 
+    content.append(&tile);
     content.append(&text_box);
     content.append(&copy_button);
 
@@ -147,11 +314,31 @@ impl SimpleComponent for QuickCopy {
                 set_orientation: gtk::Orientation::Horizontal,
                 set_spacing: 12,
 
-                #[local_ref]
-                project_dropdown -> gtk::DropDown {},
+                gtk::Box {
+                    set_orientation: gtk::Orientation::Vertical,
+                    set_spacing: 4,
+                    gtk::Label {
+                        set_label: "Project",
+                        set_xalign: 0.0,
+                        add_css_class: "caption",
+                        add_css_class: "sm-page-subtitle",
+                    },
+                    #[local_ref]
+                    project_dropdown -> gtk::DropDown {},
+                },
 
-                #[local_ref]
-                pills_box -> gtk::Box {},
+                gtk::Box {
+                    set_orientation: gtk::Orientation::Vertical,
+                    set_spacing: 4,
+                    gtk::Label {
+                        set_label: "Format",
+                        set_xalign: 0.0,
+                        add_css_class: "caption",
+                        add_css_class: "sm-page-subtitle",
+                    },
+                    #[local_ref]
+                    pills_box -> gtk::Box {},
+                },
             },
 
             gtk::ScrolledWindow {
@@ -159,6 +346,78 @@ impl SimpleComponent for QuickCopy {
                 set_hexpand: true,
                 #[local_ref]
                 skills_box -> gtk::ListBox {}
+            },
+
+            gtk::Separator {},
+
+            gtk::Label {
+                set_label: "Commands",
+                set_xalign: 0.0,
+                add_css_class: "title-3",
+            },
+            gtk::Box {
+                set_orientation: gtk::Orientation::Horizontal,
+                set_spacing: 8,
+
+                #[local_ref]
+                commands_dropdown -> gtk::DropDown {},
+                #[local_ref]
+                command_entry -> gtk::Entry {},
+                #[local_ref]
+                create_command_box -> gtk::Box {},
+            },
+            gtk::Box {
+                set_orientation: gtk::Orientation::Vertical,
+                set_spacing: 4,
+                #[local_ref]
+                command_skills_box -> gtk::ListBox {}
+            },
+            gtk::Button {
+                set_label: "Add selected skill",
+                set_halign: gtk::Align::Start,
+                set_tooltip_text: Some("Add the selected skill above to the chosen command"),
+                connect_clicked[sender] => move |_| {
+                    sender.input(QuickCopyMsg::AddSelectedSkillToCommand);
+                },
+            },
+
+            gtk::Separator {},
+
+            gtk::Label {
+                set_label: "Deploy",
+                set_xalign: 0.0,
+                add_css_class: "title-3",
+            },
+            gtk::Box {
+                set_orientation: gtk::Orientation::Horizontal,
+                set_spacing: 8,
+
+                #[local_ref]
+                deploy_skill_dropdown -> gtk::DropDown {},
+                #[local_ref]
+                deploy_project_dropdown -> gtk::DropDown {},
+                #[local_ref]
+                deploy_pills_box -> gtk::Box {},
+            },
+            gtk::Box {
+                set_orientation: gtk::Orientation::Horizontal,
+                set_spacing: 8,
+
+                gtk::Button {
+                    set_label: "Check status",
+                    set_tooltip_text: Some("Compare the deployed copy with the source"),
+                    connect_clicked[sender] => move |_| {
+                        sender.input(QuickCopyMsg::DeployCheckClicked);
+                    },
+                },
+                gtk::Button {
+                    set_label: "Deploy",
+                    add_css_class: "suggested-action",
+                    set_tooltip_text: Some("Deploy the chosen skill into the chosen project"),
+                    connect_clicked[sender] => move |_| {
+                        sender.input(QuickCopyMsg::DeployClicked);
+                    },
+                },
             },
 
             #[name(status_label)]
@@ -202,10 +461,137 @@ impl SimpleComponent for QuickCopy {
         let skills_box_widget = gtk4::ListBox::new();
         skills_box_widget.set_selection_mode(gtk4::SelectionMode::None);
         fill_skills_list(&skills_box_widget, &skills, sender.input_sender());
+        {
+            let activated_sender = sender.input_sender().clone();
+            skills_box_widget.connect_row_activated(move |_list, row| {
+                let index = row.index();
+                if index >= 0 {
+                    activated_sender.emit(QuickCopyMsg::SkillActivated(index as u32));
+                }
+            });
+        }
 
-        // Format pills: one radio-grouped toggle per ClientKind.
-        let pills_box_widget = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        // Commands section widgets.
+        let command_rows = init.commands.commands();
+        let commands_dropdown_widget = {
+            let labels: Vec<String> = command_rows.iter().map(|c| c.name.clone()).collect();
+            let label_refs: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
+            let string_list = gtk4::StringList::new(&label_refs);
+            let dropdown = gtk4::DropDown::builder()
+                .model(&string_list)
+                .selected(0)
+                .build();
+            let dropdown_sender = sender.input_sender().clone();
+            dropdown.connect_notify(Some("selected"), move |dropdown, _param| {
+                dropdown_sender.emit(QuickCopyMsg::CommandChanged(dropdown.selected()));
+            });
+            dropdown.update_property(&[gtk4::accessible::Property::Label("Command")]);
+            dropdown.set_tooltip_text(Some("Command bundle to edit"));
+            dropdown
+        };
+        let command_entry_widget = gtk4::Entry::new();
+        command_entry_widget.set_placeholder_text(Some("New command name…"));
+        command_entry_widget.set_hexpand(true);
+        command_entry_widget
+            .update_property(&[gtk4::accessible::Property::Label("New command name")]);
+        let create_command_box_widget = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+        {
+            let create_button = gtk4::Button::new();
+            create_button.set_label("Create");
+            create_button.set_tooltip_text(Some("Create a command with this name"));
+            let entry_for_button = command_entry_widget.clone();
+            let create_sender = sender.input_sender().clone();
+            create_button.connect_clicked(move |_| {
+                create_sender.emit(QuickCopyMsg::CreateCommand(
+                    entry_for_button.text().to_string(),
+                ));
+            });
+            create_command_box_widget.append(&create_button);
+        }
+        let command_skills_box_widget = gtk4::ListBox::new();
+        command_skills_box_widget.set_selection_mode(gtk4::SelectionMode::None);
+        let all_skills = init.source.all_skills();
+        {
+            let first_ids: Vec<String> = command_rows
+                .first()
+                .map(|c| c.skill_ids.clone())
+                .unwrap_or_default();
+            fill_command_skills(
+                &command_skills_box_widget,
+                &first_ids,
+                &skills,
+                &all_skills,
+                sender.input_sender(),
+            );
+        }
+
+        // Deploy section widgets.
+        let deploy_skill_dropdown_widget = {
+            let labels: Vec<String> = all_skills.iter().map(|s| s.name.clone()).collect();
+            let label_refs: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
+            let string_list = gtk4::StringList::new(&label_refs);
+            let dropdown = gtk4::DropDown::builder()
+                .model(&string_list)
+                .selected(0)
+                .build();
+            let dropdown_sender = sender.input_sender().clone();
+            dropdown.connect_notify(Some("selected"), move |dropdown, _param| {
+                dropdown_sender.emit(QuickCopyMsg::DeploySkillChanged(dropdown.selected()));
+            });
+            dropdown.update_property(&[gtk4::accessible::Property::Label("Skill to deploy")]);
+            dropdown.set_tooltip_text(Some("Skill to deploy"));
+            dropdown
+        };
+        let deploy_project_dropdown_widget = {
+            let labels: Vec<String> = projects.iter().map(|p| p.name.clone()).collect();
+            let label_refs: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
+            let string_list = gtk4::StringList::new(&label_refs);
+            let dropdown = gtk4::DropDown::builder()
+                .model(&string_list)
+                .selected(0)
+                .build();
+            let dropdown_sender = sender.input_sender().clone();
+            dropdown.connect_notify(Some("selected"), move |dropdown, _param| {
+                dropdown_sender.emit(QuickCopyMsg::DeployProjectChanged(dropdown.selected()));
+            });
+            dropdown.update_property(&[gtk4::accessible::Property::Label("Deploy target project")]);
+            dropdown.set_tooltip_text(Some("Project to deploy into"));
+            dropdown
+        };
+        let deploy_pills_box_widget = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+        deploy_pills_box_widget.add_css_class("linked");
+        {
+            let copy_pill = gtk4::ToggleButton::new();
+            copy_pill.set_label("Copy");
+            copy_pill.set_active(true);
+            copy_pill.set_tooltip_text(Some("Deploy as a copy"));
+            let copy_sender = sender.input_sender().clone();
+            copy_pill.connect_toggled(move |btn| {
+                if btn.is_active() {
+                    copy_sender.emit(QuickCopyMsg::DeployModeChanged(false));
+                }
+            });
+            let symlink_pill = gtk4::ToggleButton::new();
+            symlink_pill.set_label("Symlink");
+            symlink_pill.set_group(Some(&copy_pill));
+            symlink_pill.set_tooltip_text(Some("Deploy as a symlink to the source"));
+            let symlink_sender = sender.input_sender().clone();
+            symlink_pill.connect_toggled(move |btn| {
+                if btn.is_active() {
+                    symlink_sender.emit(QuickCopyMsg::DeployModeChanged(true));
+                }
+            });
+            deploy_pills_box_widget.append(&copy_pill);
+            deploy_pills_box_widget.append(&symlink_pill);
+        }
+
+        // Format pills: one radio-grouped toggle per ClientKind,
+        // inside a linked box (text-only: no fake brand icons exist
+        // for these clients in Adwaita).
+        let pills_box_widget = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+        pills_box_widget.add_css_class("linked");
         let mut first_pill: Option<gtk4::ToggleButton> = None;
+        let mut pills: Vec<(ClientKind, gtk4::ToggleButton)> = Vec::new();
         for kind in ClientKind::ALL {
             let pill = gtk4::ToggleButton::new();
             pill.set_label(kind.label());
@@ -215,7 +601,10 @@ impl SimpleComponent for QuickCopy {
             )));
             match &first_pill {
                 Some(first) => pill.set_group(Some(first)),
-                None => pill.set_active(true),
+                None => {
+                    pill.set_active(true);
+                    pill.add_css_class("sm-pill-selected");
+                }
             }
             let pill_sender = sender.input_sender().clone();
             pill.connect_toggled(move |btn| {
@@ -226,21 +615,41 @@ impl SimpleComponent for QuickCopy {
             if first_pill.is_none() {
                 first_pill = Some(pill.clone());
             }
+            pills.push((kind, pill.clone()));
             pills_box_widget.append(&pill);
         }
 
         let model = QuickCopy {
             source: init.source,
+            commands_source: init.commands,
             projects,
             skills,
             client: ClientKind::ClaudeCode,
             status: String::new(),
             skills_list: skills_box_widget.clone(),
+            pills,
+            selected_skill_idx: 0,
+            command_rows,
+            selected_command: 0,
+            all_skills,
+            selected_deploy_skill: 0,
+            selected_deploy_project: 0,
+            deploy_symlink: false,
+            command_skills_list: command_skills_box_widget.clone(),
+            commands_dropdown: commands_dropdown_widget.clone(),
+            command_entry: command_entry_widget.clone(),
         };
 
         let project_dropdown = &project_dropdown_widget;
         let skills_box = &skills_box_widget;
         let pills_box = &pills_box_widget;
+        let commands_dropdown = &commands_dropdown_widget;
+        let command_entry = &command_entry_widget;
+        let create_command_box = &create_command_box_widget;
+        let command_skills_box = &command_skills_box_widget;
+        let deploy_skill_dropdown = &deploy_skill_dropdown_widget;
+        let deploy_project_dropdown = &deploy_project_dropdown_widget;
+        let deploy_pills_box = &deploy_pills_box_widget;
         let widgets = view_output!();
 
         // Accessibility: the dropdown has no visible label; the status
@@ -258,20 +667,157 @@ impl SimpleComponent for QuickCopy {
         match msg {
             QuickCopyMsg::ProjectChanged(index) => {
                 self.skills = self.skills_for_project(index as usize);
+                self.selected_skill_idx = 0;
                 self.status.clear();
                 fill_skills_list(&self.skills_list, &self.skills, sender.input_sender());
             }
             QuickCopyMsg::ClientSelected(client) => {
                 self.client = client;
                 self.status.clear();
+                for (kind, pill) in &self.pills {
+                    if *kind == client {
+                        pill.add_css_class("sm-pill-selected");
+                    } else {
+                        pill.remove_css_class("sm-pill-selected");
+                    }
+                }
             }
             QuickCopyMsg::CopySkill(skill_id) => {
+                if let Some(position) = self.skills.iter().position(|s| s.id == skill_id) {
+                    self.selected_skill_idx = position;
+                }
                 if let Some(skill) = self.skills.iter().find(|s| s.id == skill_id) {
                     let reference = reference_for(skill, self.client);
                     let result = self.source.copy(&reference);
                     self.status = copy_status_for(&result, &reference);
                 }
             }
+            QuickCopyMsg::SkillActivated(index) => {
+                self.selected_skill_idx = index as usize;
+            }
+            QuickCopyMsg::CommandChanged(index) => {
+                self.selected_command = index as usize;
+                self.refresh_command_skills(sender.input_sender());
+            }
+            QuickCopyMsg::CreateCommand(name) => match self.commands_source.create_command(&name) {
+                Ok(new_id) => {
+                    self.command_entry.set_text("");
+                    self.status = format!("Created command '{}'.", name.trim());
+                    self.refresh_commands(sender.input_sender());
+                    if let Some(position) = self.command_rows.iter().position(|c| c.id == new_id) {
+                        self.selected_command = position;
+                        let labels: Vec<String> =
+                            self.command_rows.iter().map(|c| c.name.clone()).collect();
+                        fill_dropdown(&self.commands_dropdown, &labels, position);
+                        self.refresh_command_skills(sender.input_sender());
+                    }
+                }
+                Err(error) => self.status = error,
+            },
+            QuickCopyMsg::AddSelectedSkillToCommand => {
+                let Some(skill_id) = self.selected_skill_id() else {
+                    self.status = "No skill selected.".to_string();
+                    return;
+                };
+                let Some(command_id) = self.selected_command_row().map(|c| c.id.clone()) else {
+                    self.status = "No command selected.".to_string();
+                    return;
+                };
+                let skill_name = skill_display_name(&skill_id, &self.skills, &self.all_skills);
+                let command_name = self
+                    .selected_command_row()
+                    .map(|c| c.name.clone())
+                    .unwrap_or_default();
+                match self.commands_source.add_skills(&command_id, &[skill_id]) {
+                    Ok(()) => {
+                        self.status = format!("Added {skill_name} to {command_name}.");
+                        self.refresh_commands(sender.input_sender());
+                    }
+                    Err(error) => self.status = error,
+                }
+            }
+            QuickCopyMsg::RemoveCommandSkill(skill_id) => {
+                let Some(command_id) = self.selected_command_row().map(|c| c.id.clone()) else {
+                    self.status = "No command selected.".to_string();
+                    return;
+                };
+                let display = skill_display_name(&skill_id, &self.skills, &self.all_skills);
+                match self.commands_source.remove_skill(&command_id, &skill_id) {
+                    Ok(()) => {
+                        self.status = format!("Removed {display}.");
+                        self.refresh_commands(sender.input_sender());
+                    }
+                    Err(error) => self.status = error,
+                }
+            }
+            QuickCopyMsg::DeploySkillChanged(index) => {
+                self.selected_deploy_skill = index as usize;
+            }
+            QuickCopyMsg::DeployProjectChanged(index) => {
+                self.selected_deploy_project = index as usize;
+            }
+            QuickCopyMsg::DeployModeChanged(symlink) => {
+                self.deploy_symlink = symlink;
+            }
+            QuickCopyMsg::DeployCheckClicked => {
+                let skill_id = self
+                    .all_skills
+                    .get(self.selected_deploy_skill)
+                    .map(|s| s.id.clone());
+                let project_id = self
+                    .projects
+                    .get(self.selected_deploy_project)
+                    .map(|p| p.id.clone());
+                match (skill_id, project_id) {
+                    (Some(skill_id), Some(project_id)) => {
+                        self.status = match self.source.check_sync(&skill_id, &project_id) {
+                            Ok(text) => text,
+                            Err(error) => error,
+                        };
+                    }
+                    _ => self.status = "Nothing to check yet.".to_string(),
+                }
+            }
+            QuickCopyMsg::DeployClicked => {
+                let skill_id = self
+                    .all_skills
+                    .get(self.selected_deploy_skill)
+                    .map(|s| s.id.clone());
+                let project_id = self
+                    .projects
+                    .get(self.selected_deploy_project)
+                    .map(|p| p.id.clone());
+                match (skill_id, project_id) {
+                    (Some(skill_id), Some(project_id)) => {
+                        self.status =
+                            match self
+                                .source
+                                .deploy(&skill_id, &project_id, self.deploy_symlink)
+                            {
+                                Ok(dest) => format!("Deployed: {dest}"),
+                                Err(error) => error,
+                            };
+                    }
+                    _ => self.status = "Nothing to deploy yet.".to_string(),
+                }
+            }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skill_display_name_lookup_and_shortening() {
+        let skills = vec![QuickSkillRow::new("id-1", "alpha", "/a/SKILL.md")];
+        let all = vec![QuickSkillRow::new("id-2", "beta", "/b/SKILL.md")];
+        assert_eq!(skill_display_name("id-1", &skills, &all), "alpha");
+        assert_eq!(skill_display_name("id-2", &skills, &all), "beta");
+        assert_eq!(
+            skill_display_name("1234567890abcdef", &skills, &all),
+            "12345678"
+        );
     }
 }

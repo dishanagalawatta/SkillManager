@@ -217,6 +217,8 @@ pub fn skill_meta_from_parsed(
         name,
         description,
         project_id: None,
+        version: parsed.frontmatter.version.clone(),
+        tags: parsed.frontmatter.tags.clone(),
     })
 }
 

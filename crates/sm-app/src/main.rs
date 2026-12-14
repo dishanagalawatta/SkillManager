@@ -63,6 +63,16 @@ fn run_gui() -> Result<()> {
     let portal_available = sm_platform::hotkeys::detect_global_shortcuts_portal(
         &sm_platform::hotkeys::default_portals_dir(),
     );
+    let git: Arc<dyn sm_domain::GitPort> = Arc::new(sm_platform::StdGit::with_std_runner());
+    let packages_root = match data_db_path()?.parent() {
+        Some(parent) => parent.join("packages"),
+        None => PathBuf::from("packages"),
+    };
+    let snap: Arc<dyn sm_ui::library_model::SnapSource> =
+        Arc::new(sm_ui::store_source::StoreSnapSource::new(
+            Arc::new(sm_platform::PortalScreenshot::new()),
+            Arc::new(sm_platform::YdotoolPaste::with_std_runner()),
+        ));
     sm_ui::run(
         Box::new(sm_ui::store_source::StoreLibrarySource::new(store.clone())),
         Box::new(sm_ui::store_source::StoreQuickCopySource::new(
@@ -75,9 +85,16 @@ fn run_gui() -> Result<()> {
         )),
         Box::new(sm_ui::store_source::StoreTasksSource::new(store.clone())),
         Box::new(sm_ui::store_source::StoreSettingsSource::new(
-            store,
+            store.clone(),
             portal_available,
         )),
+        Box::new(sm_ui::store_source::StoreCommandsSource::new(store.clone())),
+        Box::new(sm_ui::store_source::StorePackagesSource::new(
+            store.clone(),
+            git,
+            packages_root,
+        )),
+        snap,
         clipboard,
     );
     Ok(())

@@ -251,6 +251,8 @@ mod tests {
             name: name.to_string(),
             description: description.to_string(),
             project_id: None,
+            version: None,
+            tags: Vec::new(),
         }
     }
 

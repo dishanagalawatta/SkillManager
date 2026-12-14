@@ -17,33 +17,41 @@
 //! surfaced in the UI, revisit the trait with a `Result`-returning
 //! variant; do not change the signature silently (see lane report).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use sm_core::{new_task, normalize_sorts, toggle_done};
 use sm_domain::{
-    ClipboardPort, Project, ProjectId, ProjectRepo, SkillId, SkillMeta, SkillRepo, TaskId,
-    TaskRepo, UserSkillState,
+    ClipboardPort, Collection, CollectionId, CollectionRepo, Command, CommandId, CommandRepo,
+    GitPort, Package, PackageId, PackageRepo, PastePort, Project, ProjectId, ProjectRepo,
+    ScreenshotPort, SkillId, SkillMeta, SkillRepo, SkillUpsert, TaskId, TaskRepo, UserSkillState,
 };
 
-use crate::library_model::{LibraryRow, LibrarySource};
-use crate::quick_copy_model::{QuickCopySource, QuickProjectRow, QuickSkillRow};
+use crate::commands_model::{CommandRow, CommandsSource};
+use crate::library_model::{
+    CollectionRow, LibraryRow, LibrarySource, SnapSource, collection_rows, preview_body,
+};
+use crate::quick_copy_model::{QuickCopySource, QuickProjectRow, QuickSkillRow, sync_status_text};
 use crate::settings_model::{
     ProjectRow, SettingsSource, app_version_string, project_rows as settings_project_rows,
     validate_project_input,
 };
 use crate::tasks_model::{TaskRow, TasksSource, task_rows};
-use crate::updates::UpdatesSource;
+use crate::updates::{PackageRow, PackagesSource, UpdatesSource, package_name_from_url};
 
 /// Pure join of inventory + user state into display rows.
 ///
 /// `states` is keyed by `SkillId` string form; a skill with no entry
-/// gets the default state (unstarred, unarchived). Display order is
-/// sorted by name, with path as a deterministic tiebreak.
+/// gets the default state (unstarred, unarchived). `project_names`
+/// maps `ProjectId` string form -> display name for the inspector
+/// metadata (skills without a project, or missing from the map, get
+/// `None`). Version/tags carry over from the inventory row. Display
+/// order is sorted by name, with path as a deterministic tiebreak.
 pub fn rows_from(
     metas: &[SkillMeta],
     states: &BTreeMap<String, UserSkillState>,
+    project_names: &BTreeMap<String, String>,
 ) -> Vec<LibraryRow> {
     let mut rows: Vec<LibraryRow> = metas
         .iter()
@@ -56,6 +64,11 @@ pub fn rows_from(
                 path: meta.canonical_path.display().to_string(),
                 starred: state.is_some_and(|s| s.starred),
                 archived: state.is_some_and(|s| s.archived),
+                project_name: meta
+                    .project_id
+                    .and_then(|pid| project_names.get(&pid.to_string()).cloned()),
+                version: meta.version.clone(),
+                tags: meta.tags.clone(),
             }
         })
         .collect();
@@ -69,11 +82,16 @@ pub fn rows_from(
 /// wires the GUI) opens the `Store` and passes `Arc::new(store)`.
 pub struct StoreLibrarySource {
     store: Arc<sm_store::Store>,
+    /// Active collection filter (project ids resolved per `rows()`).
+    collection_filter: Option<String>,
 }
 
 impl StoreLibrarySource {
     pub fn new(store: Arc<sm_store::Store>) -> Self {
-        Self { store }
+        Self {
+            store,
+            collection_filter: None,
+        }
     }
 
     /// Read-modify-write one flag on the skill's state row, preserving
@@ -102,16 +120,40 @@ impl StoreLibrarySource {
 
 impl LibrarySource for StoreLibrarySource {
     fn rows(&self) -> Vec<LibraryRow> {
-        let Ok(metas) = self.store.list_skills(None) else {
+        let Ok(mut metas) = self.store.list_skills(None) else {
             return Vec::new();
         };
+        // Collection filter: restrict to member projects (unknown or
+        // unparseable collection -> empty, per trait contract).
+        if let Some(filter) = &self.collection_filter {
+            let Ok(uuid) = uuid::Uuid::parse_str(filter) else {
+                return Vec::new();
+            };
+            match self.store.collection_projects(CollectionId(uuid)) {
+                Ok(member_ids) => {
+                    let allowed: BTreeSet<String> =
+                        member_ids.iter().map(|id| id.to_string()).collect();
+                    metas.retain(|meta| {
+                        meta.project_id
+                            .is_some_and(|pid| allowed.contains(&pid.to_string()))
+                    });
+                }
+                Err(_) => return Vec::new(),
+            }
+        }
         let mut states = BTreeMap::new();
         for meta in &metas {
             if let Ok(state) = self.store.skill_state(meta.id) {
                 states.insert(meta.id.to_string(), state);
             }
         }
-        rows_from(&metas, &states)
+        let mut project_names = BTreeMap::new();
+        if let Ok(projects) = self.store.list_projects() {
+            for project in projects {
+                project_names.insert(project.id.to_string(), project.name);
+            }
+        }
+        rows_from(&metas, &states, &project_names)
     }
 
     fn set_starred(&mut self, id: &str, starred: bool) {
@@ -120,6 +162,47 @@ impl LibrarySource for StoreLibrarySource {
 
     fn set_archived(&mut self, id: &str, archived: bool) {
         self.set_flag(id, None, Some(archived));
+    }
+
+    fn skill_body(&self, id: &str) -> Option<String> {
+        let metas = self.store.list_skills(None).ok()?;
+        let meta = metas.iter().find(|m| m.id.to_string() == id)?;
+        let content = std::fs::read_to_string(&meta.canonical_path).ok()?;
+        Some(preview_body(&content))
+    }
+
+    fn collections(&self) -> Vec<CollectionRow> {
+        match self.store.list_collections() {
+            Ok(collections) => collection_rows(&collections),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    fn set_collection_filter(&mut self, id: Option<String>) {
+        self.collection_filter = id;
+    }
+
+    fn project_options(&self) -> Vec<(String, String, String)> {
+        match self.store.list_projects() {
+            Ok(mut projects) => {
+                projects.sort_by(|a, b| {
+                    a.name
+                        .cmp(&b.name)
+                        .then_with(|| a.id.to_string().cmp(&b.id.to_string()))
+                });
+                projects
+                    .iter()
+                    .map(|p| {
+                        (
+                            p.id.to_string(),
+                            p.name.clone(),
+                            p.path.display().to_string(),
+                        )
+                    })
+                    .collect()
+            }
+            Err(_) => Vec::new(),
+        }
     }
 }
 
@@ -199,6 +282,52 @@ impl QuickCopySource for StoreQuickCopySource {
         // so no interior mutability is needed here.
         self.clipboard.set_text(text).map_err(|e| e.to_string())
     }
+
+    fn all_skills(&self) -> Vec<QuickSkillRow> {
+        match self.store.list_skills(None) {
+            Ok(metas) => skill_rows(&metas),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    fn deploy(
+        &mut self,
+        skill_id: &str,
+        project_id: &str,
+        symlink: bool,
+    ) -> Result<String, String> {
+        let skill_id = parse_skill_id(skill_id)?;
+        let project_id = parse_project_id(project_id)?;
+        let meta = self.store.skill(skill_id).map_err(|e| e.to_string())?;
+        let project = self.store.project(project_id).map_err(|e| e.to_string())?;
+        let source_dir = meta.canonical_path.parent().ok_or_else(|| {
+            format!(
+                "skill has no source directory: {}",
+                meta.canonical_path.display()
+            )
+        })?;
+        let mode = if symlink {
+            sm_core::copier::CopyMode::Symlink
+        } else {
+            sm_core::copier::CopyMode::Copy
+        };
+        let dest = sm_core::copier::deploy_skill(source_dir, &project.path, mode)
+            .map_err(|e| e.to_string())?;
+        Ok(dest.display().to_string())
+    }
+
+    fn check_sync(&self, skill_id: &str, project_id: &str) -> Result<String, String> {
+        let skill_id = parse_skill_id(skill_id)?;
+        let project_id = parse_project_id(project_id)?;
+        let meta = self.store.skill(skill_id).map_err(|e| e.to_string())?;
+        let project = self.store.project(project_id).map_err(|e| e.to_string())?;
+        let entries = sm_core::git_sync::plan_surgical_sync(&[meta], &project.path)
+            .map_err(|e| e.to_string())?;
+        Ok(entries
+            .first()
+            .map(|entry| sync_status_text(entry.action).to_string())
+            .unwrap_or_else(|| "Not deployed yet.".to_string()))
+    }
 }
 
 /// [`SettingsSource`] backed by a shared `sm-store` handle.
@@ -270,6 +399,78 @@ impl SettingsSource for StoreSettingsSource {
         let project_id = parse_project_id(id)?;
         self.store
             .delete_project(project_id)
+            .map_err(|e| e.to_string())
+    }
+
+    fn collections(&self) -> Vec<CollectionRow> {
+        match self.store.list_collections() {
+            Ok(collections) => collection_rows(&collections),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    fn create_collection(&mut self, name: &str) -> Result<(), String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("Collection name must not be empty.".to_string());
+        }
+        self.store
+            .insert_collection(&Collection {
+                id: CollectionId::new(),
+                name: name.to_string(),
+            })
+            .map_err(|e| e.to_string())
+    }
+
+    fn delete_collection(&mut self, id: &str) -> Result<(), String> {
+        let collection_id = parse_collection_id(id)?;
+        self.store
+            .delete_collection(collection_id)
+            .map_err(|e| e.to_string())
+    }
+
+    fn collection_projects(&self, id: &str) -> Vec<ProjectRow> {
+        let Ok(collection_id) = parse_collection_id(id) else {
+            return Vec::new();
+        };
+        match self.store.collection_projects(collection_id) {
+            Ok(member_ids) => {
+                let wanted: BTreeSet<String> =
+                    member_ids.iter().map(|pid| pid.to_string()).collect();
+                settings_project_rows(&self.store.list_projects().unwrap_or_default())
+                    .into_iter()
+                    .filter(|row| wanted.contains(&row.id))
+                    .collect()
+            }
+            Err(_) => Vec::new(),
+        }
+    }
+
+    fn assign_project(&mut self, collection_id: &str, project_id: &str) -> Result<(), String> {
+        let collection_id = parse_collection_id(collection_id)?;
+        let project_id = parse_project_id(project_id)?;
+        let mut current = self
+            .store
+            .collection_projects(collection_id)
+            .map_err(|e| e.to_string())?;
+        if !current.contains(&project_id) {
+            current.push(project_id);
+        }
+        self.store
+            .set_collection_projects(collection_id, &current)
+            .map_err(|e| e.to_string())
+    }
+
+    fn unassign_project(&mut self, collection_id: &str, project_id: &str) -> Result<(), String> {
+        let collection_id = parse_collection_id(collection_id)?;
+        let project_id = parse_project_id(project_id)?;
+        let mut current = self
+            .store
+            .collection_projects(collection_id)
+            .map_err(|e| e.to_string())?;
+        current.retain(|pid| *pid != project_id);
+        self.store
+            .set_collection_projects(collection_id, &current)
             .map_err(|e| e.to_string())
     }
 
@@ -364,12 +565,312 @@ fn parse_task_id(id: &str) -> Result<TaskId, String> {
         .map_err(|_| format!("invalid task id: {id}"))
 }
 
+fn parse_skill_id(id: &str) -> Result<SkillId, String> {
+    uuid::Uuid::parse_str(id)
+        .map(SkillId)
+        .map_err(|_| format!("invalid skill id: {id}"))
+}
+
+fn parse_collection_id(id: &str) -> Result<CollectionId, String> {
+    uuid::Uuid::parse_str(id)
+        .map(CollectionId)
+        .map_err(|_| format!("invalid collection id: {id}"))
+}
+
+fn parse_command_id(id: &str) -> Result<CommandId, String> {
+    uuid::Uuid::parse_str(id)
+        .map(CommandId)
+        .map_err(|_| format!("invalid command id: {id}"))
+}
+
+fn parse_package_id(id: &str) -> Result<PackageId, String> {
+    uuid::Uuid::parse_str(id)
+        .map(PackageId)
+        .map_err(|_| format!("invalid package id: {id}"))
+}
+
+/// Pure mapping: domain packages + per-package skill counts ->
+/// display rows, sorted by name (id tiebreak).
+pub fn package_rows(
+    packages: &[Package],
+    skill_counts: &BTreeMap<String, usize>,
+) -> Vec<PackageRow> {
+    let mut rows: Vec<PackageRow> = packages
+        .iter()
+        .map(|package| PackageRow {
+            id: package.id.to_string(),
+            name: package.name.clone(),
+            version: package.version.clone(),
+            skill_count: skill_counts
+                .get(&package.id.to_string())
+                .copied()
+                .unwrap_or(0),
+        })
+        .collect();
+    rows.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+    rows
+}
+
+/// [`CommandsSource`] backed by a shared `sm-store` handle. Merges
+/// go through `sm_core::commands::plan_carry` so carry order/dedup
+/// rules live in one place.
+pub struct StoreCommandsSource {
+    store: Arc<sm_store::Store>,
+}
+
+impl StoreCommandsSource {
+    pub fn new(store: Arc<sm_store::Store>) -> Self {
+        Self { store }
+    }
+}
+
+impl CommandsSource for StoreCommandsSource {
+    fn commands(&self) -> Vec<CommandRow> {
+        let Ok(commands) = self.store.list_commands() else {
+            return Vec::new();
+        };
+        let mut rows: Vec<CommandRow> = commands
+            .iter()
+            .map(|command| CommandRow {
+                id: command.id.to_string(),
+                name: command.name.clone(),
+                skill_ids: self
+                    .store
+                    .command_skills(command.id)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|id| id.to_string())
+                    .collect(),
+            })
+            .collect();
+        rows.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+        rows
+    }
+
+    fn create_command(&mut self, name: &str) -> Result<String, String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("Command name must not be empty.".to_string());
+        }
+        let command = Command {
+            id: CommandId::new(),
+            name: name.to_string(),
+            icon: None,
+        };
+        self.store
+            .insert_command(&command)
+            .map_err(|e| e.to_string())?;
+        Ok(command.id.to_string())
+    }
+
+    fn add_skills(&mut self, command_id: &str, skill_ids: &[String]) -> Result<(), String> {
+        let command_id = parse_command_id(command_id)?;
+        let existing = self
+            .store
+            .command_skills(command_id)
+            .map_err(|e| e.to_string())?;
+        // Unparseable incoming ids are ignored (documented): the UI
+        // only ever passes ids it handed out itself.
+        let incoming: Vec<SkillId> = skill_ids
+            .iter()
+            .filter_map(|id| uuid::Uuid::parse_str(id).ok().map(SkillId))
+            .collect();
+        let merged = sm_core::commands::plan_carry(&existing, &incoming);
+        self.store
+            .set_command_skills(command_id, &merged)
+            .map_err(|e| e.to_string())
+    }
+
+    fn remove_skill(&mut self, command_id: &str, skill_id: &str) -> Result<(), String> {
+        let command_id = parse_command_id(command_id)?;
+        let skill_id = parse_skill_id(skill_id)?;
+        let mut current = self
+            .store
+            .command_skills(command_id)
+            .map_err(|e| e.to_string())?;
+        current.retain(|id| *id != skill_id);
+        self.store
+            .set_command_skills(command_id, &current)
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// [`PackagesSource`] backed by a shared `sm-store` handle plus the
+/// injected `GitPort` and package destination root.
+pub struct StorePackagesSource {
+    store: Arc<sm_store::Store>,
+    git: Arc<dyn GitPort>,
+    dest_root: PathBuf,
+}
+
+impl StorePackagesSource {
+    pub fn new(store: Arc<sm_store::Store>, git: Arc<dyn GitPort>, dest_root: PathBuf) -> Self {
+        Self {
+            store,
+            git,
+            dest_root,
+        }
+    }
+}
+
+impl PackagesSource for StorePackagesSource {
+    fn packages(&self) -> Vec<PackageRow> {
+        let Ok(packages) = self.store.list_packages() else {
+            return Vec::new();
+        };
+        let mut counts = BTreeMap::new();
+        for package in &packages {
+            let count = self
+                .store
+                .package_skills(package.id)
+                .map(|skills| skills.len())
+                .unwrap_or(0);
+            counts.insert(package.id.to_string(), count);
+        }
+        package_rows(&packages, &counts)
+    }
+
+    fn install(&mut self, url: &str) -> Result<usize, String> {
+        if url.trim().is_empty() {
+            return Err("Package URL must not be empty.".to_string());
+        }
+        let source = sm_core::packages::PackageSource {
+            name: package_name_from_url(url),
+            url: url.trim().to_string(),
+        };
+        let installed = sm_core::packages::install_package(&*self.git, &source, &self.dest_root)
+            .map_err(|e| e.to_string())?;
+        // Index every discovered skill (projectless; rich fields from
+        // discovery, body text intentionally empty — the lean
+        // inventory row doesn't carry bodies, files stay the source
+        // of truth for content). NOTE: upserts run before the package
+        // row insert; a failure midway leaves indexed skills behind
+        // (idempotent by canonical_path on retry, though the clone
+        // destination refusal means a retry first needs the dest dir
+        // removed — documented, accepted for this lane).
+        let mut ids = Vec::new();
+        for skill in &installed.skills {
+            let id = self
+                .store
+                .upsert_skill(&SkillUpsert {
+                    canonical_path: skill.canonical_path.clone(),
+                    name: skill.name.clone(),
+                    description: skill.description.clone(),
+                    project_id: None,
+                    version: skill.version.clone(),
+                    tags: skill.tags.clone(),
+                    body_text: String::new(),
+                })
+                .map_err(|e| e.to_string())?;
+            ids.push(id);
+        }
+        self.store
+            .insert_package(&installed.package)
+            .map_err(|e| e.to_string())?;
+        self.store
+            .set_package_skills(installed.package.id, &ids)
+            .map_err(|e| e.to_string())?;
+        Ok(ids.len())
+    }
+
+    fn remove(&mut self, id: &str) -> Result<(), String> {
+        let package_id = parse_package_id(id)?;
+        // Row (and links) only: cloned files stay on disk for now.
+        // TODO(integrator/packaging): reclaim dest_root/<name> here.
+        self.store
+            .delete_package(package_id)
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// [`SnapSource`] delegating to the injected screenshot/paste ports
+/// (production: portal screenshot + ydotool paste via `sm-platform`
+/// input guard — both injected by `sm-app` composition).
+pub struct StoreSnapSource {
+    screenshot: Arc<dyn ScreenshotPort>,
+    paste: Arc<dyn PastePort>,
+}
+
+impl StoreSnapSource {
+    pub fn new(screenshot: Arc<dyn ScreenshotPort>, paste: Arc<dyn PastePort>) -> Self {
+        Self { screenshot, paste }
+    }
+}
+
+impl SnapSource for StoreSnapSource {
+    fn capture_png(&self) -> Result<Vec<u8>, String> {
+        self.screenshot
+            .capture_full_png()
+            .map_err(|e| e.to_string())
+    }
+
+    fn paste(&self) -> Result<(), String> {
+        self.paste.paste().map_err(|e| e.to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::library_model::FakeClipboard;
     use sm_domain::SkillUpsert;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex as StdMutex;
+
+    /// Fake git: clone plants one skill (mirrors sm-core's own fake).
+    struct FakeGitPort {
+        head: Option<String>,
+    }
+
+    impl GitPort for FakeGitPort {
+        fn head_short(&self, _repo: &Path) -> sm_domain::DomainResult<Option<String>> {
+            Ok(self.head.clone())
+        }
+        fn is_dirty(&self, _repo: &Path) -> sm_domain::DomainResult<bool> {
+            Ok(false)
+        }
+        fn clone_repo(&self, _url: &str, dest: &Path) -> sm_domain::DomainResult<()> {
+            let skill_dir = dest.join("skill-one");
+            std::fs::create_dir_all(&skill_dir).unwrap();
+            std::fs::write(
+                skill_dir.join("SKILL.md"),
+                "---\nname: planted-skill\ndescription: Planted by the fake.\n---\n# Planted\n",
+            )
+            .unwrap();
+            Ok(())
+        }
+        fn fetch(&self, _repo: &Path) -> sm_domain::DomainResult<()> {
+            Ok(())
+        }
+        fn changed_files(&self, _repo: &Path) -> sm_domain::DomainResult<Vec<PathBuf>> {
+            Ok(Vec::new())
+        }
+    }
+
+    struct FakeScreenshotPort {
+        result: Result<Vec<u8>, String>,
+    }
+
+    impl ScreenshotPort for FakeScreenshotPort {
+        fn capture_full_png(&self) -> sm_domain::DomainResult<Vec<u8>> {
+            self.result.clone().map_err(sm_domain::DomainError::Storage)
+        }
+    }
+
+    struct FakePastePort {
+        count: StdMutex<usize>,
+        fail: Option<String>,
+    }
+
+    impl PastePort for FakePastePort {
+        fn paste(&self) -> sm_domain::DomainResult<()> {
+            *self.count.lock().unwrap() += 1;
+            match &self.fail {
+                Some(message) => Err(sm_domain::DomainError::Storage(message.clone())),
+                None => Ok(()),
+            }
+        }
+    }
 
     fn meta(name: &str, id: SkillId, path: &str, description: &str) -> SkillMeta {
         SkillMeta {
@@ -378,6 +879,8 @@ mod tests {
             name: name.to_string(),
             description: description.to_string(),
             project_id: None,
+            version: None,
+            tags: Vec::new(),
         }
     }
 
@@ -397,16 +900,23 @@ mod tests {
         let zeta_id = SkillId::new();
 
         // Deliberately unsorted input; zeta has no state entry at all.
+        let mut alpha = meta("alpha", alpha_id, "/skills/alpha/SKILL.md", "First one.");
+        let alpha_project = ProjectId::new();
+        alpha.project_id = Some(alpha_project);
+        alpha.version = Some("1.2.0".to_string());
+        alpha.tags = vec!["pdf".to_string(), "docs".to_string()];
         let metas = vec![
             meta("zeta", zeta_id, "/skills/zeta/SKILL.md", "Last one."),
-            meta("alpha", alpha_id, "/skills/alpha/SKILL.md", "First one."),
+            alpha,
             meta("mid", mid_id, "/skills/mid/SKILL.md", "Middle one."),
         ];
         let mut states = BTreeMap::new();
         states.insert(alpha_id.to_string(), state(alpha_id, true, true));
         states.insert(mid_id.to_string(), state(mid_id, false, true));
+        let mut project_names = BTreeMap::new();
+        project_names.insert(alpha_project.to_string(), "dotfiles".to_string());
 
-        let rows = rows_from(&metas, &states);
+        let rows = rows_from(&metas, &states, &project_names);
 
         let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(names, ["alpha", "mid", "zeta"], "sorted by name");
@@ -415,6 +925,13 @@ mod tests {
         assert!(rows[0].starred && rows[0].archived);
         assert_eq!(rows[0].path, "/skills/alpha/SKILL.md");
         assert_eq!(rows[0].description, "First one.");
+        // New metadata fields land from meta + project-names map.
+        assert_eq!(rows[0].project_name.as_deref(), Some("dotfiles"));
+        assert_eq!(rows[0].version.as_deref(), Some("1.2.0"));
+        assert_eq!(rows[0].tags, ["pdf".to_string(), "docs".to_string()]);
+        assert_eq!(rows[1].project_name, None);
+        assert_eq!(rows[1].version, None);
+        assert!(rows[1].tags.is_empty());
 
         assert!(!rows[1].starred && rows[1].archived);
 
@@ -425,7 +942,51 @@ mod tests {
 
     #[test]
     fn rows_from_empty_inventory_is_empty() {
-        assert!(rows_from(&[], &BTreeMap::new()).is_empty());
+        assert!(rows_from(&[], &BTreeMap::new(), &BTreeMap::new()).is_empty());
+    }
+
+    #[test]
+    fn store_skill_body_reads_file_and_strips_frontmatter() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir =
+            std::env::temp_dir().join(format!("sm-ui-skill-body-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(dir.join("demo")).unwrap();
+        let file = dir.join("demo").join("SKILL.md");
+        std::fs::write(
+            &file,
+            "---\nname: demo\ndescription: Demo.\n---\n# Demo\n\nPreview body.\n",
+        )
+        .unwrap();
+
+        let store = Arc::new(sm_store::Store::open_in_memory().unwrap());
+        let skill_id = store
+            .upsert_skill(&SkillUpsert {
+                canonical_path: file.clone(),
+                name: "demo".to_string(),
+                description: "Demo.".to_string(),
+                project_id: None,
+                version: None,
+                tags: Vec::new(),
+                body_text: String::new(),
+            })
+            .unwrap();
+
+        let source = StoreLibrarySource::new(store);
+        assert_eq!(
+            source.skill_body(&skill_id.to_string()).unwrap(),
+            "# Demo\n\nPreview body.\n"
+        );
+        assert!(source.skill_body("not-a-uuid").is_none());
+        assert!(
+            source
+                .skill_body("00000000-0000-0000-0000-000000000000")
+                .is_none()
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// End-to-end wiring proof without GTK: real SQLite store (in-memory),
@@ -842,5 +1403,351 @@ mod tests {
         assert!(error.contains("not found"), "error was: {error}");
 
         drop(tree);
+    }
+
+    #[test]
+    fn store_library_collection_filter_narrows_rows() {
+        let store = Arc::new(sm_store::Store::open_in_memory().unwrap());
+        let project_a = Project {
+            id: ProjectId::new(),
+            name: "dotfiles".to_string(),
+            path: PathBuf::from("/home/tester/dotfiles"),
+            alias: None,
+        };
+        let project_b = Project {
+            id: ProjectId::new(),
+            name: "monorepo".to_string(),
+            path: PathBuf::from("/home/tester/monorepo"),
+            alias: None,
+        };
+        store.insert_project(&project_b).unwrap();
+        store.insert_project(&project_a).unwrap();
+        for (name, pid) in [("a-skill", project_a.id), ("b-skill", project_b.id)] {
+            store
+                .upsert_skill(&SkillUpsert {
+                    canonical_path: PathBuf::from(format!("/skills/{name}/SKILL.md")),
+                    name: name.to_string(),
+                    description: String::new(),
+                    project_id: Some(pid),
+                    version: None,
+                    tags: Vec::new(),
+                    body_text: String::new(),
+                })
+                .unwrap();
+        }
+        let collection = Collection {
+            id: CollectionId::new(),
+            name: "Favourites".to_string(),
+        };
+        store.insert_collection(&collection).unwrap();
+        store
+            .set_collection_projects(collection.id, &[project_a.id])
+            .unwrap();
+
+        let mut source = StoreLibrarySource::new(store.clone());
+        assert_eq!(source.rows().len(), 2);
+        let collections = source.collections();
+        assert_eq!(collections.len(), 1);
+        assert_eq!(collections[0].name, "Favourites");
+        assert_eq!(
+            source.project_options(),
+            [
+                (
+                    project_a.id.to_string(),
+                    "dotfiles".to_string(),
+                    "/home/tester/dotfiles".to_string()
+                ),
+                (
+                    project_b.id.to_string(),
+                    "monorepo".to_string(),
+                    "/home/tester/monorepo".to_string()
+                ),
+            ]
+            .to_vec()
+        );
+
+        source.set_collection_filter(Some(collection.id.to_string()));
+        let rows = source.rows();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].name, "a-skill");
+
+        source.set_collection_filter(Some("not-a-uuid".to_string()));
+        assert!(source.rows().is_empty(), "invalid filter id -> empty");
+        source.set_collection_filter(Some("00000000-0000-0000-0000-000000000000".to_string()));
+        assert!(source.rows().is_empty(), "unknown collection -> empty");
+
+        source.set_collection_filter(None);
+        assert_eq!(source.rows().len(), 2);
+    }
+
+    #[test]
+    fn store_settings_collections_crud() {
+        let store = Arc::new(sm_store::Store::open_in_memory().unwrap());
+        let mut source = StoreSettingsSource::new(store.clone(), true);
+
+        assert!(source.create_collection("   ").is_err());
+        source.create_collection("Favourites").unwrap();
+        let collections = source.collections();
+        assert_eq!(collections.len(), 1);
+        let collection_id = collections[0].id.clone();
+
+        source
+            .add_project("dotfiles", "/nonexistent-dotfiles")
+            .unwrap();
+        let project_id = source.projects()[0].id.clone();
+
+        source.assign_project(&collection_id, &project_id).unwrap();
+        source.assign_project(&collection_id, &project_id).unwrap();
+        let members = source.collection_projects(&collection_id);
+        assert_eq!(members.len(), 1, "assign dedups");
+        assert_eq!(members[0].name, "dotfiles");
+
+        assert!(source.assign_project(&collection_id, "not-a-uuid").is_err());
+        assert!(source.assign_project("not-a-uuid", &project_id).is_err());
+
+        source
+            .unassign_project(&collection_id, &project_id)
+            .unwrap();
+        assert!(source.collection_projects(&collection_id).is_empty());
+        assert!(source.unassign_project("not-a-uuid", &project_id).is_err());
+
+        source.delete_collection(&collection_id).unwrap();
+        assert!(source.collections().is_empty());
+        assert!(source.delete_collection(&collection_id).is_err());
+        assert!(source.collection_projects("not-a-uuid").is_empty());
+    }
+
+    #[test]
+    fn store_commands_create_add_dedup_remove() {
+        let store = Arc::new(sm_store::Store::open_in_memory().unwrap());
+        let upsert = |store: &sm_store::Store, name: &str| {
+            store
+                .upsert_skill(&SkillUpsert {
+                    canonical_path: PathBuf::from(format!("/skills/{name}/SKILL.md")),
+                    name: name.to_string(),
+                    description: String::new(),
+                    project_id: None,
+                    version: None,
+                    tags: Vec::new(),
+                    body_text: String::new(),
+                })
+                .unwrap()
+                .to_string()
+        };
+        let skill_a = upsert(&store, "skill-a");
+        let skill_b = upsert(&store, "skill-b");
+
+        let mut source = StoreCommandsSource::new(store.clone());
+        assert!(source.create_command("  ").is_err());
+        let bundle_id = source.create_command("Bundle").unwrap();
+        let alpha_id = source.create_command("Alpha").unwrap();
+
+        // plan_carry dedup: existing first, incoming deduped.
+        source
+            .add_skills(
+                &bundle_id,
+                &[skill_a.clone(), skill_b.clone(), skill_a.clone()],
+            )
+            .unwrap();
+        source
+            .add_skills(&bundle_id, std::slice::from_ref(&skill_b))
+            .unwrap();
+        let commands = source.commands();
+        assert_eq!(
+            commands.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+            ["Alpha", "Bundle"],
+            "commands sorted by name"
+        );
+        let bundle = commands.iter().find(|c| c.id == bundle_id).unwrap();
+        assert_eq!(bundle.skill_ids, [skill_a.clone(), skill_b.clone()]);
+
+        source.remove_skill(&bundle_id, &skill_a).unwrap();
+        let bundle = source
+            .commands()
+            .into_iter()
+            .find(|c| c.id == bundle_id)
+            .unwrap();
+        assert_eq!(bundle.skill_ids, [skill_b]);
+
+        assert!(source.add_skills("not-a-uuid", &[]).is_err());
+        assert!(source.remove_skill(&bundle_id, "not-a-uuid").is_err());
+        assert!(
+            source
+                .add_skills("00000000-0000-0000-0000-000000000000", &[skill_a])
+                .is_err()
+        );
+        // Alpha untouched.
+        let alpha = source
+            .commands()
+            .into_iter()
+            .find(|c| c.id == alpha_id)
+            .unwrap();
+        assert!(alpha.skill_ids.is_empty());
+    }
+
+    #[test]
+    fn store_packages_installs_links_and_removes_with_fake_git() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let root =
+            std::env::temp_dir().join(format!("sm-ui-packages-{}-{nanos}", std::process::id()));
+        let dest_root = root.join("packages");
+        std::fs::create_dir_all(&dest_root).unwrap();
+
+        let store = Arc::new(sm_store::Store::open_in_memory().unwrap());
+        let git = Arc::new(FakeGitPort {
+            head: Some("abc1234".to_string()),
+        });
+        let mut source = StorePackagesSource::new(store.clone(), git, dest_root);
+
+        assert!(source.install("  ").is_err());
+        assert_eq!(
+            source
+                .install("https://example.invalid/my-pkg.git")
+                .unwrap(),
+            1
+        );
+
+        let packages = source.packages();
+        assert_eq!(packages.len(), 1);
+        assert_eq!(packages[0].name, "my-pkg");
+        assert_eq!(packages[0].version.as_deref(), Some("abc1234"));
+        assert_eq!(packages[0].skill_count, 1);
+
+        let package_id = PackageId(uuid::Uuid::parse_str(&packages[0].id).unwrap());
+        assert_eq!(store.package_skills(package_id).unwrap().len(), 1);
+        let skills = store.list_skills(None).unwrap();
+        assert_eq!(skills.len(), 1);
+        assert_eq!(skills[0].name, "planted-skill");
+
+        let package_row_id = packages[0].id.clone();
+        source.remove(&package_row_id).unwrap();
+        assert!(source.packages().is_empty());
+        assert!(store.list_packages().unwrap().is_empty());
+        assert!(source.remove(&package_row_id).is_err());
+        assert!(source.remove("not-a-uuid").is_err());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn store_quick_copy_deploy_and_check_sync_temp_tree() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        struct TempTree(PathBuf);
+        impl Drop for TempTree {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let root =
+            std::env::temp_dir().join(format!("sm-ui-deploy-{}-{nanos}", std::process::id()));
+        let tree = TempTree(root.clone());
+        let skill_file = root.join("src").join("alpha").join("SKILL.md");
+        std::fs::create_dir_all(skill_file.parent().unwrap()).unwrap();
+        std::fs::write(
+            &skill_file,
+            "---\nname: alpha\ndescription: A.\n---\n# Alpha\n",
+        )
+        .unwrap();
+        let project_dir = root.join("proj");
+        std::fs::create_dir_all(&project_dir).unwrap();
+
+        let store = Arc::new(sm_store::Store::open_in_memory().unwrap());
+        let project = Project {
+            id: ProjectId::new(),
+            name: "proj".to_string(),
+            path: project_dir.clone(),
+            alias: None,
+        };
+        store.insert_project(&project).unwrap();
+        let skill_id = store
+            .upsert_skill(&SkillUpsert {
+                canonical_path: skill_file.clone(),
+                name: "alpha".to_string(),
+                description: "A.".to_string(),
+                project_id: Some(project.id),
+                version: None,
+                tags: Vec::new(),
+                body_text: String::new(),
+            })
+            .unwrap();
+
+        let clipboard = Arc::new(FakeClipboard::new());
+        let mut source = StoreQuickCopySource::new(store.clone(), clipboard);
+
+        assert_eq!(
+            source
+                .check_sync(&skill_id.to_string(), &project.id.to_string())
+                .unwrap(),
+            "Not deployed yet."
+        );
+
+        let dest = source
+            .deploy(&skill_id.to_string(), &project.id.to_string(), false)
+            .unwrap();
+        assert!(
+            Path::new(&dest).join("SKILL.md").exists(),
+            "deployed dest: {dest}"
+        );
+        assert_eq!(
+            source
+                .check_sync(&skill_id.to_string(), &project.id.to_string())
+                .unwrap(),
+            "Up to date."
+        );
+
+        // Second deploy refuses (destination exists); bad ids error.
+        assert!(
+            source
+                .deploy(&skill_id.to_string(), &project.id.to_string(), false)
+                .is_err()
+        );
+        assert!(
+            source
+                .deploy("not-a-uuid", &project.id.to_string(), false)
+                .is_err()
+        );
+        assert!(
+            source
+                .check_sync(&skill_id.to_string(), "not-a-uuid")
+                .is_err()
+        );
+
+        drop(tree);
+    }
+
+    #[test]
+    fn store_snap_source_delegates_and_maps_errors() {
+        let shot = Arc::new(FakeScreenshotPort {
+            result: Ok(vec![9, 8, 7]),
+        });
+        let paste = Arc::new(FakePastePort {
+            count: StdMutex::new(0),
+            fail: None,
+        });
+        let source = StoreSnapSource::new(shot, paste.clone());
+        assert_eq!(source.capture_png().unwrap(), vec![9, 8, 7]);
+        source.paste().unwrap();
+        assert_eq!(*paste.count.lock().unwrap(), 1);
+
+        let failing = StoreSnapSource::new(
+            Arc::new(FakeScreenshotPort {
+                result: Err("portal dismissed".to_string()),
+            }),
+            Arc::new(FakePastePort {
+                count: StdMutex::new(0),
+                fail: Some("ydotool refused".to_string()),
+            }),
+        );
+        let error = failing.capture_png().unwrap_err();
+        assert!(error.contains("portal dismissed"), "error was: {error}");
+        let error = failing.paste().unwrap_err();
+        assert!(error.contains("ydotool refused"), "error was: {error}");
     }
 }

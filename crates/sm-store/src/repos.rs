@@ -87,7 +87,7 @@ fn query_link_ids(
     Ok(out)
 }
 
-const SKILL_COLS: &str = "id, canonical_path, name, description, project_id";
+const SKILL_COLS: &str = "id, canonical_path, name, description, project_id, version, tags";
 
 fn row_to_skill(row: &rusqlite::Row<'_>) -> rusqlite::Result<SkillMeta> {
     Ok(SkillMeta {
@@ -96,6 +96,12 @@ fn row_to_skill(row: &rusqlite::Row<'_>) -> rusqlite::Result<SkillMeta> {
         name: row.get(2)?,
         description: row.get(3)?,
         project_id: opt_uuid_at(row, 4)?.map(ProjectId),
+        version: row.get(5)?,
+        tags: row
+            .get::<_, String>(6)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default(),
     })
 }
 
