@@ -1,0 +1,39 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/sm-domain",
+    "crates/sm-store",
+    "crates/sm-core",
+    "crates/sm-platform",
+    "crates/sm-ui",
+    "crates/sm-mcp",
+    "crates/sm-app",
+]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+version = "1.0.0"
+authors = ["Don Dishan Kanchuka Agalawatta"]
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+uuid = { version = "1", features = ["v4", "v7", "serde"] }
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+dirs = "6"
+rusqlite = { version = "0.37", features = ["bundled"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "process", "fs"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+opt-level = 3

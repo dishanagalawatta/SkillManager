@@ -1,0 +1,17 @@
+# Headless Wayland smoke environment (sway) for testing the GUI against a
+# real Wayland compositor without touching the host session.
+#
+# Prerequisite: testing/build-ui.sh has built skillmanager-ui:ubuntu24.04
+# (this image layers on top of it — local test tooling only, not shipped).
+FROM skillmanager-ui:ubuntu24.04
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+        sway \
+        grim \
+        wtype \
+        wl-clipboard \
+        dbus \
+ && rm -rf /var/lib/apt/lists/*
+
+# Headless smoke runs sway with an empty config; see testing/wayland-smoke.sh.

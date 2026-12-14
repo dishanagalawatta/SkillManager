@@ -1,0 +1,3 @@
+# The BOM+CRLF corpus fixture must keep its exact bytes (a root *.md eol=lf
+# rule would otherwise normalize CRLF away on commit/checkout).
+bom-crlf.md -text -eol
