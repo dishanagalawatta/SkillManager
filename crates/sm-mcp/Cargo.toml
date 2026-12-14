@@ -1,0 +1,40 @@
+[package]
+name = "sm-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+sm-domain = { path = "../sm-domain" }
+sm-core = { path = "../sm-core" }
+sm-store = { path = "../sm-store" }
+# Authorized for follow-up portal/clipboard tools; no lane-05a tool
+# consumes it yet.
+sm-platform = { path = "../sm-platform" }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+# rmcp/schemars: exposes rmcp::schemars re-export; the direct schemars dep
+# below is still required because rmcp enables only `chrono04` on its
+# schemars dep, so the `derive` feature (JsonSchema derive macro) comes
+# from here. Versions unify to one schemars 1.x build.
+schemars = { version = "1.0", features = ["derive"] }
+# Pinned exact (=3.5.1): this lane is designed and validated against the
+# rmcp 3.5.1 API/behavior. Newer 3.x releases changed legacy-peer result
+# shaping (non-object structuredContent is dropped for pre-2026-07-28
+# peers), so bump deliberately with re-validation, not via caret drift.
+rmcp = { version = "=3.5.1", features = ["server", "transport-io", "macros", "schemars"] }
+# Direct pin for the macro crate rmcp re-exports: rmcp 3.5.1's caret req
+# otherwise resolves rmcp-macros 3.14.x, whose generated code references
+# helpers that do not exist in rmcp 3.5.1 (compile error). Keep the pair
+# version-locked; bump both together.
+rmcp-macros = { version = "=3.5.1" }
+
+# Dev-only: enables the rmcp client side for the in-process duplex
+# roundtrip test. Production builds of this crate never enable it.
+[dev-dependencies]
+rmcp = { version = "=3.5.1", features = ["client"] }
+
+[lints]
+workspace = true

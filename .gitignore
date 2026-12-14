@@ -109,3 +109,4 @@ scripts/agent-sudo
 # AGENTS.md is the portable, committed policy and points here for install
 # tasks only. Never commit this file.
 AGENTS.local.md
+/target/

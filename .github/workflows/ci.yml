@@ -12,9 +12,6 @@ on:
       - 'conductor/**'
       - 'LICENSE'
   pull_request:
-    # No paths-ignore: "CI Gate" is a required status check on main, and a
-    # workflow skipped by paths-ignore never reports it — which would leave a
-    # docs-only pull request permanently unmergeable.
     types: [opened, synchronize, reopened]
   workflow_dispatch:
 
@@ -26,46 +23,70 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  lint:
-    name: Lint
-    uses: $/.github/workflows/_lint.yml
+  host:
+    name: host (fmt/clippy/test, no GTK)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install sm-platform C deps (dbus, openssl)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev libssl-dev
+      - name: Install Rust (stable, fmt + clippy)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: cargo fmt --check
+        run: cargo fmt --all -- --check
+      - name: cargo clippy (exclude sm-ui, deny warnings)
+        run: cargo clippy --workspace --exclude sm-ui --all-targets -- -D warnings
+      - name: cargo test (exclude sm-ui)
+        run: cargo test --workspace --exclude sm-ui
 
-  test-py312:
-    name: "Test (Py 3.12)"
-    uses: $/.github/workflows/_test-python.yml
-    with:
-      python-version: "3.12"
+  ui:
+    name: ui container (GTK 4.14 / libadwaita 1.5)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build/test sm-ui in Ubuntu 24.04 container
+        run: bash testing/build-ui.sh
 
-  test-py313:
-    name: "Test (Py 3.13)"
-    uses: $/.github/workflows/_test-python.yml
-    with:
-      python-version: "3.13"
+  package:
+    name: package (.deb, AppImage best-effort)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build .deb with testing/build-package.sh
+        run: bash testing/build-package.sh
+      - name: Upload packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: skill-manager-packages
+          path: |
+            dist/rust/*.deb
+            dist/rust/*.AppImage
+          if-no-files-found: warn
 
   ci-gate:
     name: CI Gate
-    # Always run so the branch protection gate has a single required check.
     if: always()
-    needs: [lint, test-py312, test-py313]
+    needs: [host, ui, package]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Check all jobs
         run: |
-          # Intentionally treat skipped/cancelled as failure — the gate must
-          # only pass when every required job succeeded. A skipped job means
-          # required coverage is missing and should block merge.
           failed=0
-          if [[ "${{ needs.lint.result }}" != "success" ]]; then
-            echo "::error::Lint: ${{ needs.lint.result }}"
+          if [[ "${{ needs.host.result }}" != "success" ]]; then
+            echo "::error::host: ${{ needs.host.result }}"
             failed=1
           fi
-          if [[ "${{ needs.test-py312.result }}" != "success" ]]; then
-            echo "::error::Test (Py 3.12): ${{ needs.test-py312.result }}"
+          if [[ "${{ needs.ui.result }}" != "success" ]]; then
+            echo "::error::ui: ${{ needs.ui.result }}"
             failed=1
           fi
-          if [[ "${{ needs.test-py313.result }}" != "success" ]]; then
-            echo "::error::Test (Py 3.13): ${{ needs.test-py313.result }}"
+          if [[ "${{ needs.package.result }}" != "success" ]]; then
+            echo "::error::package: ${{ needs.package.result }}"
             failed=1
           fi
           if [ "$failed" -ne 0 ]; then

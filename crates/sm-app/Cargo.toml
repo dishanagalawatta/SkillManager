@@ -1,0 +1,69 @@
+[package]
+name = "skill-manager"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "skill-manager"
+path = "src/main.rs"
+
+[features]
+default = []
+# GUI pulls GTK4/libadwaita headers, which only exist in the Ubuntu 24.04
+# build container (testing/). Host builds stay header-free: `cargo build`
+# gives doctor + (later) MCP; packaging builds use --features gui.
+gui = ["dep:sm-ui", "dep:sm-platform"]
+
+[dependencies]
+sm-domain = { path = "../sm-domain" }
+sm-store = { path = "../sm-store" }
+sm-core = { path = "../sm-core" }
+sm-mcp = { path = "../sm-mcp" }
+sm-platform = { path = "../sm-platform", optional = true }
+sm-ui = { path = "../sm-ui", optional = true }
+anyhow.workspace = true
+clap.workspace = true
+dirs.workspace = true
+
+[lints]
+workspace = true
+
+# Debian packaging (lane 05b). Only used by `cargo deb` inside the Ubuntu
+# 24.04 build container (testing/build-package.sh); host `cargo build` /
+# `cargo test` ignore this table entirely.
+#
+# GUI-feature solution: `features = ["gui"]` below makes cargo-deb itself
+# build with the GTK UI (cargo-deb supports a `features` metadata key and
+# passes it to its internal cargo build). No default-feature flip and no
+# `--no-build` prebuild dance: the host build stays header-free
+# (`default = []`) while the .deb always contains the GUI binary.
+# Verified by ldd on the packaged binary in testing/build-package.sh.
+[package.metadata.deb]
+name = "skill-manager"
+maintainer = "Don Dishan Kanchuka Agalawatta"
+copyright = "2026 Don Dishan Kanchuka Agalawatta"
+license-file = ["../../LICENSE", "4"]
+features = ["gui"]
+default-features = false
+section = "utils"
+priority = "optional"
+extended-description = """\
+SkillManager is a desktop application for browsing, searching, and \
+deploying reusable agent skills (SKILL.md) across your projects on \
+Ubuntu Wayland. It indexes every skill in your repositories into a \
+single local library and ships a headless MCP server so coding agents \
+can search and inspect the library directly.
+.
+Version 1.0.0 is a clean Rust rewrite for Ubuntu 24.04 and newer on \
+Wayland (GTK 4.14 / libadwaita 1.5 floor)."""
+depends = ["libgtk-4-1 (>= 4.14)", "libadwaita-1-0 (>= 1.5)"]
+recommends = ["wl-clipboard", "git"]
+suggests = ["ydotool"]
+assets = [
+    ["target/release/skill-manager", "usr/bin/skill-manager", "755"],
+    ["../../packaging/linux/skill-manager.desktop", "usr/share/applications/app.skillmanager.SkillManager.desktop", "644"],
+    ["../../assets/brand/logo.png", "usr/share/icons/hicolor/512x512/apps/app.skillmanager.SkillManager.png", "644"],
+    ["../../packaging/linux/app.skillmanager.SkillManager.metainfo.xml", "usr/share/metainfo/app.skillmanager.SkillManager.metainfo.xml", "644"],
+]

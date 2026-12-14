@@ -1,0 +1,39 @@
+[package]
+name = "sm-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+sm-domain = { path = "../sm-domain" }
+sm-core = { path = "../sm-core" }
+# Integrator follow-up to 04b: Store-backed LibrarySource (store_source).
+sm-store = { path = "../sm-store" }
+uuid = { workspace = true }
+dirs = { workspace = true }
+
+# --- Lane 04a toolkit pins: aligned trio, capped at the Ubuntu 24.04 floor ---
+# Floor (measured in testing/Dockerfile.ui, ubuntu:24.04):
+#   GTK        4.14.5   -> gtk4 feature `v4_14`  (API ceiling in 24.04)
+#   libadwaita 1.5.0    -> libadwaita feature `v1_5` (API ceiling in 24.04)
+# Spec §4.5's "libadwaita 1.14" does not exist in 24.04 (or as a crate
+# feature); `v1_5` is the correct 24.04 ceiling. Do NOT raise either feature
+# past the floor without raising the container's Ubuntu version too — a
+# binary built against newer headers would silently fail on 24.04.
+#
+# Aligned generations (Relm4 releases move in lockstep with gtk4-rs):
+#   relm4 0.11.0 -> gtk4 ^0.11.2, libadwaita ^0.9.1   (chosen)
+#   relm4 0.10.1 -> gtk4 ^0.10.3, libadwaita ^0.8.1
+#   relm4 0.9.1  -> gtk4 ^0.9,    libadwaita ^0.7
+# Mixing generations pulls two incompatible gtk4 versions into one build.
+# Relm4's `gnome_46` feature in every generation maps to exactly this floor
+# (gtk `gnome_46` = v4_14 + gio 2.80 + pango 1.52 ..., adw `v1_5`), which is
+# compiled against the 24.04 system libraries, so default-features = false
+# plus the explicit list below keeps the ceiling visible in one place.
+gtk4 = { version = "0.11", features = ["v4_14"] }
+libadwaita = { version = "0.9", features = ["v1_5"] }
+relm4 = { version = "0.11", default-features = false, features = ["macros", "libadwaita", "gnome_46"] }
+
+[lints]
+workspace = true

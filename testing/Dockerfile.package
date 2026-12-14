@@ -1,0 +1,99 @@
+# =============================================================================
+# SkillManager packaging container — lane 05b (.deb via cargo-deb + AppImage)
+# -----------------------------------------------------------------------------
+# Standalone FROM ubuntu:24.04 (NOT FROM skillmanager-ui:*) so a clean clone
+# can build packages without first building the UI-check image. The apt set
+# and rustup pin below deliberately duplicate testing/Dockerfile.ui — keep
+# the two files in sync when either changes (same GTK 4.14.5 / libadwaita
+# 1.5.0 floor, same rustup 1.99.1 pin, same mold linker).
+#
+# Contents on top of the Dockerfile.ui base:
+#   - cargo-deb 3.8.0 (pinned, cargo install --locked) — builds the .deb
+#     from [package.metadata.deb] in crates/sm-app/Cargo.toml, including
+#     its `features = ["gui"]` key so the packaged binary is the GTK build.
+#   - desktop-file-utils (desktop-file-validate for the .desktop entry).
+#   - linuxdeploy AppImage + linuxdeploy-plugin-gtk.sh in /opt/linuxdeploy
+#     for the optional AppImage. Downloaded with `|| true`: a linuxdeploy
+#     download failure must never break the .deb path (the gate) —
+#     build-package.sh reports APPIMAGE: SKIPPED in that case.
+#
+# Floor measured in this image is identical to Dockerfile.ui (2026-12-14):
+#   libgtk-4-dev 4.14.5+ds-0ubuntu0.10 -> pkg-config gtk4        = 4.14.x
+#   libadwaita-1-dev 1.5.0-1ubuntu2    -> pkg-config libadwaita-1 = 1.5.0
+# =============================================================================
+FROM ubuntu:24.04
+
+ARG RUST_TOOLCHAIN=1.99.1
+ARG CARGO_DEB_VERSION=3.8.0
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    CARGO_HOME=/root/.cargo \
+    RUSTUP_HOME=/root/.rustup \
+    PATH=/root/.cargo/bin:$PATH \
+    RUSTFLAGS="-C link-arg=-fuse-ld=mold"
+
+# Apt package names verified against archive.ubuntu.com (noble) 2026-12-14.
+# KEEP IN SYNC with testing/Dockerfile.ui (plus the packaging-only additions
+# marked below: desktop-file-utils, python3, file, dpkg-dev).
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+        build-essential \
+        pkg-config \
+        libgtk-4-dev \
+        libadwaita-1-dev \
+        libdbus-1-dev \
+        libssl-dev \
+        dbus-x11 \
+        mold \
+        ca-certificates \
+        curl \
+        git \
+        desktop-file-utils \
+        python3 \
+        file \
+        dpkg-dev \
+ && rm -rf /var/lib/apt/lists/*
+
+# Rust via rustup, pinned (see Dockerfile.ui for rationale). Keep in sync.
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+    | sh -s -- -y --no-modify-path \
+        --default-toolchain "${RUST_TOOLCHAIN}" \
+        --profile minimal \
+        --component clippy,rustfmt
+
+# cargo-deb, pinned + locked for reproducible .deb generation.
+RUN cargo install cargo-deb --locked --version "${CARGO_DEB_VERSION}" \
+ && cargo deb --version
+
+# linuxdeploy tooling for the optional AppImage (best-effort, see header).
+# The gtk plugin ships as a shell script (linuxdeploy-plugin-gtk repo has
+# no release assets; verified 2026-12-14 — both *-plugin-gtk-*.AppImage
+# URLs 404). Each download is independent so one failure cannot strip the
+# executable bit from the other tool. The linuxdeploy AppImage is
+# extracted at build-package.sh runtime (--appimage-extract), so no FUSE
+# device is needed inside Docker.
+RUN mkdir -p /opt/linuxdeploy \
+ && (curl -fsSL -o /opt/linuxdeploy/linuxdeploy-x86_64.AppImage \
+        https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage \
+     && chmod +x /opt/linuxdeploy/linuxdeploy-x86_64.AppImage \
+     && echo "linuxdeploy downloaded") \
+    || echo "WARN: linuxdeploy download failed; AppImage step will be SKIPPED, .deb build unaffected" \
+ && (curl -fsSL -o /opt/linuxdeploy/linuxdeploy-plugin-gtk.sh \
+        https://raw.githubusercontent.com/linuxdeploy/linuxdeploy-plugin-gtk/master/linuxdeploy-plugin-gtk.sh \
+     && chmod +x /opt/linuxdeploy/linuxdeploy-plugin-gtk.sh \
+     && echo "linuxdeploy-plugin-gtk downloaded") \
+    || echo "WARN: linuxdeploy-plugin-gtk download failed; AppImage step will be SKIPPED, .deb build unaffected"
+
+# Print the measured floor into every build log an operator might inspect.
+RUN echo "gtk4:       $(pkg-config --modversion gtk4)" \
+ && echo "libadwaita: $(pkg-config --modversion libadwaita-1)" \
+ && echo "glib:       $(pkg-config --modversion glib-2.0)" \
+ && rustc --version --verbose \
+ && cargo --version \
+ && cargo deb --version \
+ && mold --version
+
+WORKDIR /work
+
+# Default: a full package build (see testing/build-package.sh).
+CMD ["bash", "testing/build-package.sh", "--in-container"]

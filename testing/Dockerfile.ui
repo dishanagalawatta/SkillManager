@@ -1,0 +1,88 @@
+# =============================================================================
+# SkillManager UI build container — lane 04a (GTK 4 + libadwaita + Relm4)
+# -----------------------------------------------------------------------------
+# Floor measured in this image on 2026-12-14 (ubuntu:24.04):
+#   libgtk-4-dev      4.14.5+ds-0ubuntu0.10   -> pkg-config gtk4      = 4.14.x
+#   libadwaita-1-dev  1.5.0-1ubuntu2          -> pkg-config libadwaita-1 = 1.5.0
+#   pkg-config 1.8.1, mold 2.30.0, lld 1:18 (mold is used, see RUSTFLAGS)
+#
+# CORRECTION to spec.md §4.5 ("Ubuntu 24.04 = GTK 4.14 / libadwaita 1.14"):
+# GTK 4.14 is right, but Ubuntu 24.04 ships libadwaita **1.5.0**, not 1.14.
+# There is also no `v1_14` feature in any published `libadwaita` crate
+# (latest 0.9.x tops out at `v1_10`, which itself would not build here).
+# The crate pins in crates/sm-ui/Cargo.toml therefore use the real floor:
+# gtk4 `v4_14` (GTK ceiling in 24.04) and libadwaita `v1_5` (libadwaita
+# ceiling in 24.04), both also expressed as Relm4's `gnome_46` feature set.
+#
+# This image is environment-only (no COPY of the workspace): build-ui.sh
+# bind-mounts the repository at /work and uses named volumes for the cargo
+# registry and target dir, so source edits never bust the image layers and
+# `target/` artifacts never land root-owned on the host.
+#
+# Rust: pinned toolchain (not floating `stable`) for reproducible reruns.
+# 1.99.1 was the host toolchain at lane creation; the pin only needs to be
+# >= the MSRVs of the crate trio (gtk4 0.11: 1.92, relm4 0.11: 1.93).
+# Bump deliberately, in one commit with Cargo.toml if MSRVs move.
+# =============================================================================
+FROM ubuntu:24.04
+
+ARG RUST_TOOLCHAIN=1.99.1
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    CARGO_HOME=/root/.cargo \
+    RUSTUP_HOME=/root/.rustup \
+    PATH=/root/.cargo/bin:$PATH \
+    RUSTFLAGS="-C link-arg=-fuse-ld=mold"
+
+# Apt package names verified against archive.ubuntu.com (noble) 2026-12-14:
+#   libgtk-4-dev     (candidate 4.14.5+ds-0ubuntu0.10)
+#   libadwaita-1-dev (candidate 1.5.0-1ubuntu2)  -- note: "-1-dev", the
+#                      pkg-config module is "libadwaita-1"
+#   mold             (candidate 2.30.0+dfsg-1build1, noble/universe)
+#   libdbus-1-dev / libssl-dev: C deps of sm-platform's keyring backend
+#                      (libdbus-sys / openssl-sys via dbus-secret-service);
+#                      required since sm-app's gui feature pulls sm-platform
+#                      into the container build (integrator, 2026-12-14).
+# sccache (0.7.7 in noble/universe) is intentionally NOT installed: it is
+# optional, mold already covers link speed, and sccache adds a daemon/config
+# surface this one-shot check container does not need.
+# dbus-x11: session-bus tools (dbus-launch) for container GUI runtime
+# passes under Xvfb; without it GTK warns "Unable to acquire session
+# bus: dbus-launch not found" (integrator runtime follow-up, 2026-12-14).
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+        build-essential \
+        pkg-config \
+        libgtk-4-dev \
+        libadwaita-1-dev \
+        libdbus-1-dev \
+        libssl-dev \
+        dbus-x11 \
+        mold \
+        ca-certificates \
+        curl \
+        git \
+ && rm -rf /var/lib/apt/lists/*
+
+# Rust via rustup, non-interactive, minimal profile + clippy/rustfmt so this
+# container can also run the lane's fmt/clippy gates when asked.
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+    | sh -s -- -y --no-modify-path \
+        --default-toolchain "${RUST_TOOLCHAIN}" \
+        --profile minimal \
+        --component clippy,rustfmt
+
+# Print the measured floor into every build log an operator might inspect.
+RUN echo "gtk4:       $(pkg-config --modversion gtk4)" \
+ && echo "libadwaita: $(pkg-config --modversion libadwaita-1)" \
+ && echo "glib:       $(pkg-config --modversion glib-2.0)" \
+ && echo "pango:      $(pkg-config --modversion pango)" \
+ && rustc --version --verbose \
+ && cargo --version \
+ && mold --version
+
+WORKDIR /work
+
+# Default: the lane gate. Pure unit tests only — they never initialise GTK
+# or create widgets, so they run headless with no display (see build-ui.sh).
+CMD ["cargo", "test", "-p", "sm-ui"]

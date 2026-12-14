@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>app.skillmanager.SkillManager</id>
+  <name>SkillManager</name>
+  <summary>Manage reusable agent skills across repositories</summary>
+  <description>
+    <p>SkillManager is a desktop application for browsing, searching, and deploying reusable agent skills (SKILL.md) across your projects on Ubuntu Wayland. It indexes every skill in your repositories into a single local library, with copy-anywhere references tailored to each AI client you work with.</p>
+    <p>Built with GTK 4 and libadwaita, it also ships a headless MCP server so coding agents can search and inspect your skill library directly. Version 1.0.0 is a clean Rust rewrite for Ubuntu 24.04 and newer on Wayland.</p>
+  </description>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <developer>
+    <name>Don Dishan Kanchuka Agalawatta</name>
+  </developer>
+  <url type="homepage">https://github.com/dishanagalawatta/SkillManager</url>
+  <launchable type="desktop-id">app.skillmanager.SkillManager.desktop</launchable>
+  <provides>
+    <binary>skill-manager</binary>
+  </provides>
+  <categories>
+    <category>Utility</category>
+    <category>Development</category>
+  </categories>
+  <content_rating type="oars-1.1">
+    <content_attribute id="violence-cartoon">none</content_attribute>
+    <content_attribute id="violence-fantasy">none</content_attribute>
+    <content_attribute id="violence-realistic">none</content_attribute>
+    <content_attribute id="violence-sexual">none</content_attribute>
+    <content_attribute id="violence-worship">none</content_attribute>
+    <content_attribute id="drugs-alcohol">none</content_attribute>
+    <content_attribute id="drugs-narcotics">none</content_attribute>
+    <content_attribute id="drugs-tobacco">none</content_attribute>
+    <content_attribute id="sex-nudity">none</content_attribute>
+    <content_attribute id="sex-themes">none</content_attribute>
+    <content_attribute id="sex-appearance">none</content_attribute>
+    <content_attribute id="language-profanity">none</content_attribute>
+    <content_attribute id="language-humor">none</content_attribute>
+    <content_attribute id="language-discrimination">none</content_attribute>
+    <content_attribute id="social-chat">none</content_attribute>
+    <content_attribute id="social-info">none</content_attribute>
+    <content_attribute id="social-audio">none</content_attribute>
+    <content_attribute id="social-contacts">none</content_attribute>
+    <content_attribute id="money-purchasing">none</content_attribute>
+    <content_attribute id="money-gambling">none</content_attribute>
+    <content_attribute id="money-advertising">none</content_attribute>
+  </content_rating>
+  <releases>
+    <release version="1.0.0" date="2026-12-14">
+      <description>
+        <p>Complete rewrite in Rust with a native GTK 4 / libadwaita interface for Ubuntu Wayland (24.04 and newer). This is a clean-slate release with no backward compatibility with the earlier Python application: skills are indexed in a local SQLite library, and a new MCP toolset lets agents search and copy skills headlessly.</p>
+      </description>
+      <url type="details">https://github.com/dishanagalawatta/SkillManager/releases</url>
+    </release>
+  </releases>
+</component>

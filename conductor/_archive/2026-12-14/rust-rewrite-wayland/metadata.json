@@ -1,0 +1,11 @@
+{
+  "slug": "rust-rewrite-wayland",
+  "title": "Rust rewrite \u2014 Ubuntu Wayland only",
+  "status": "completed",
+  "owner": "@DIKKA",
+  "created": "2026-12-14",
+  "description": "Transplant SkillManager from Python/PySide6 (37k LOC py + 20k LOC QML) to a Rust workspace targeting Ubuntu 24.04+ Wayland only. Master plan in plan.md; executable sub-plans in subplans/00-05, designed for parallel sub-agent lanes with disjoint crate ownership.",
+  "depends_on": [],
+  "supersedes": [],
+  "completed": "2026-12-14"
+}
