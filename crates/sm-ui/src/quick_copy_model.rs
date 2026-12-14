@@ -64,6 +64,36 @@ pub trait QuickCopySource {
 
     /// Copy `text` (a formatted skill reference) to the clipboard.
     fn copy(&mut self, text: &str) -> Result<(), String>;
+
+    /// Every skill across all projects (deploy picker), de-duplicated
+    /// by id, in source order.
+    fn all_skills(&self) -> Vec<QuickSkillRow>;
+
+    /// Deploy one skill into a project (copy or symlink).
+    /// Returns the destination path display string.
+    fn deploy(&mut self, skill_id: &str, project_id: &str, symlink: bool)
+    -> Result<String, String>;
+
+    /// Sync status of one skill in one project, as display text
+    /// (see [`sync_status_text`]).
+    fn check_sync(&self, skill_id: &str, project_id: &str) -> Result<String, String>;
+}
+
+/// One recorded fake deploy (see [`InMemoryQuickCopySource::deploys`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeployRecord {
+    pub skill_id: String,
+    pub project_id: String,
+    pub symlink: bool,
+}
+
+/// Map a core sync verdict to its status-line sentence. Pure.
+pub fn sync_status_text(action: sm_core::git_sync::SyncAction) -> &'static str {
+    match action {
+        sm_core::git_sync::SyncAction::UpToDate => "Up to date.",
+        sm_core::git_sync::SyncAction::Stale => "Stale — deploy to refresh.",
+        sm_core::git_sync::SyncAction::MissingDest => "Not deployed yet.",
+    }
 }
 
 /// Build the reference string for `skill` in `client`'s syntax by
@@ -104,6 +134,7 @@ pub struct InMemoryQuickCopySource {
     projects: Vec<QuickProjectRow>,
     skills_by_project: BTreeMap<String, Vec<QuickSkillRow>>,
     copied: Vec<String>,
+    deploys: Vec<DeployRecord>,
     fail_with: Option<String>,
 }
 
@@ -116,6 +147,7 @@ impl InMemoryQuickCopySource {
             projects,
             skills_by_project,
             copied: Vec::new(),
+            deploys: Vec::new(),
             fail_with: None,
         }
     }
@@ -135,6 +167,11 @@ impl InMemoryQuickCopySource {
     /// Every text successfully copied so far, in order.
     pub fn copied_texts(&self) -> &[String] {
         &self.copied
+    }
+
+    /// Every deploy recorded so far, in order.
+    pub fn deploys(&self) -> &[DeployRecord] {
+        &self.deploys
     }
 }
 
@@ -162,6 +199,37 @@ impl QuickCopySource for InMemoryQuickCopySource {
         }
         self.copied.push(text.to_string());
         Ok(())
+    }
+
+    fn all_skills(&self) -> Vec<QuickSkillRow> {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut out = Vec::new();
+        for skills in self.skills_by_project.values() {
+            for skill in skills {
+                if seen.insert(skill.id.clone()) {
+                    out.push(skill.clone());
+                }
+            }
+        }
+        out
+    }
+
+    fn deploy(
+        &mut self,
+        skill_id: &str,
+        project_id: &str,
+        symlink: bool,
+    ) -> Result<String, String> {
+        self.deploys.push(DeployRecord {
+            skill_id: skill_id.to_string(),
+            project_id: project_id.to_string(),
+            symlink,
+        });
+        Ok(format!("/{project_id}/.agents/skills/{skill_id}"))
+    }
+
+    fn check_sync(&self, _skill_id: &str, _project_id: &str) -> Result<String, String> {
+        Ok("Up to date (demo)".to_string())
     }
 }
 
@@ -290,5 +358,43 @@ mod tests {
             "clipboard unavailable (demo)"
         );
         assert!(source.copied_texts().is_empty());
+    }
+
+    #[test]
+    fn sync_status_text_maps_every_action() {
+        use sm_core::git_sync::SyncAction;
+        assert_eq!(sync_status_text(SyncAction::UpToDate), "Up to date.");
+        assert_eq!(
+            sync_status_text(SyncAction::Stale),
+            "Stale — deploy to refresh."
+        );
+        assert_eq!(
+            sync_status_text(SyncAction::MissingDest),
+            "Not deployed yet."
+        );
+    }
+
+    #[test]
+    fn fake_all_skills_deploy_and_check_sync() {
+        let mut source = InMemoryQuickCopySource::demo();
+        let all = source.all_skills();
+        // 3 dotfiles + 3 monorepo demo skills, ids unique.
+        assert_eq!(all.len(), 6);
+        let mut ids: Vec<&str> = all.iter().map(|s| s.id.as_str()).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), 6);
+
+        assert_eq!(
+            source.check_sync("commit-messages", "dotfiles").unwrap(),
+            "Up to date (demo)"
+        );
+
+        let dest = source.deploy("commit-messages", "dotfiles", true).unwrap();
+        assert_eq!(dest, "/dotfiles/.agents/skills/commit-messages");
+        assert_eq!(source.deploys().len(), 1);
+        assert_eq!(source.deploys()[0].skill_id, "commit-messages");
+        assert_eq!(source.deploys()[0].project_id, "dotfiles");
+        assert!(source.deploys()[0].symlink);
     }
 }

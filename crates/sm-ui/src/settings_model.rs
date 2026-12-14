@@ -113,6 +113,25 @@ pub trait SettingsSource {
     /// Remove a project by id.
     fn remove_project(&mut self, id: &str) -> Result<(), String>;
 
+    /// All collections, in display order (sorted by name).
+    fn collections(&self) -> Vec<crate::library_model::CollectionRow>;
+
+    /// Create a collection (name trimmed, non-empty).
+    fn create_collection(&mut self, name: &str) -> Result<(), String>;
+
+    /// Delete a collection and its memberships.
+    fn delete_collection(&mut self, id: &str) -> Result<(), String>;
+
+    /// Member projects of a collection, in `projects()` order.
+    /// Unknown/invalid id -> empty.
+    fn collection_projects(&self, id: &str) -> Vec<ProjectRow>;
+
+    /// Add a project to a collection (idempotent).
+    fn assign_project(&mut self, collection_id: &str, project_id: &str) -> Result<(), String>;
+
+    /// Remove a project from a collection.
+    fn unassign_project(&mut self, collection_id: &str, project_id: &str) -> Result<(), String>;
+
     /// Whether the system GlobalShortcuts portal is available on this
     /// host (probed by `sm-app` composition; see module docs).
     fn global_shortcuts_portal_available(&self) -> bool;
@@ -131,9 +150,13 @@ pub struct InMemorySettingsSource {
     /// (the fake indexes nothing for real; counts are seeded so the
     /// UI status line behaves exactly like production).
     indexed_counts: std::collections::BTreeMap<String, usize>,
+    collections: Vec<crate::library_model::CollectionRow>,
+    /// collection id -> member project ids (insertion order).
+    collection_links: std::collections::BTreeMap<String, Vec<String>>,
     portal_available: bool,
     version: String,
     next_id: usize,
+    next_collection_id: usize,
 }
 
 impl InMemorySettingsSource {
@@ -142,9 +165,12 @@ impl InMemorySettingsSource {
         Self {
             projects,
             indexed_counts: std::collections::BTreeMap::new(),
+            collections: Vec::new(),
+            collection_links: std::collections::BTreeMap::new(),
             portal_available,
             version: app_version_string(),
             next_id,
+            next_collection_id: 0,
         }
     }
 
@@ -155,6 +181,15 @@ impl InMemorySettingsSource {
         let mut source = Self::new(demo_projects(), false);
         source.indexed_counts.insert("demo-dotfiles".to_string(), 3);
         source.indexed_counts.insert("demo-monorepo".to_string(), 1);
+        source.collections = vec![crate::library_model::CollectionRow::new(
+            "demo-favourites",
+            "Favourites",
+        )];
+        source.collection_links.insert(
+            "demo-favourites".to_string(),
+            vec!["demo-dotfiles".to_string()],
+        );
+        source.next_collection_id = 1;
         source
     }
 }
@@ -197,10 +232,81 @@ impl SettingsSource for InMemorySettingsSource {
             Some(index) => {
                 self.projects.remove(index);
                 self.indexed_counts.remove(id);
+                for members in self.collection_links.values_mut() {
+                    members.retain(|member| member != id);
+                }
                 Ok(())
             }
             None => Err(format!("project not found: {id}")),
         }
+    }
+
+    fn collections(&self) -> Vec<crate::library_model::CollectionRow> {
+        self.collections.clone()
+    }
+
+    fn create_collection(&mut self, name: &str) -> Result<(), String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("Collection name must not be empty.".to_string());
+        }
+        self.next_collection_id += 1;
+        let id = format!("demo-collection-{}", self.next_collection_id);
+        self.collection_links.insert(id.clone(), Vec::new());
+        self.collections.push(crate::library_model::CollectionRow {
+            id,
+            name: name.to_string(),
+        });
+        Ok(())
+    }
+
+    fn delete_collection(&mut self, id: &str) -> Result<(), String> {
+        match self.collections.iter().position(|c| c.id == id) {
+            Some(index) => {
+                self.collections.remove(index);
+                self.collection_links.remove(id);
+                Ok(())
+            }
+            None => Err(format!("collection not found: {id}")),
+        }
+    }
+
+    fn collection_projects(&self, id: &str) -> Vec<ProjectRow> {
+        let Some(member_ids) = self.collection_links.get(id) else {
+            return Vec::new();
+        };
+        self.projects
+            .iter()
+            .filter(|p| member_ids.contains(&p.id))
+            .cloned()
+            .collect()
+    }
+
+    fn assign_project(&mut self, collection_id: &str, project_id: &str) -> Result<(), String> {
+        if !self.collections.iter().any(|c| c.id == collection_id) {
+            return Err(format!("collection not found: {collection_id}"));
+        }
+        if !self.projects.iter().any(|p| p.id == project_id) {
+            return Err(format!("project not found: {project_id}"));
+        }
+        let members = self
+            .collection_links
+            .entry(collection_id.to_string())
+            .or_default();
+        if !members.iter().any(|m| m == project_id) {
+            members.push(project_id.to_string());
+        }
+        Ok(())
+    }
+
+    fn unassign_project(&mut self, collection_id: &str, project_id: &str) -> Result<(), String> {
+        if !self.collections.iter().any(|c| c.id == collection_id) {
+            return Err(format!("collection not found: {collection_id}"));
+        }
+        if let Some(members) = self.collection_links.get_mut(collection_id) {
+            members.retain(|m| m != project_id);
+        }
+        Ok(())
     }
 
     fn global_shortcuts_portal_available(&self) -> bool {
@@ -350,5 +456,48 @@ mod tests {
         assert!(source.remove_project(&added_id).is_err());
         assert!(source.remove_project("no-such-id").is_err());
         assert_eq!(source.projects().len(), 2);
+    }
+
+    #[test]
+    fn in_memory_collections_crud_and_membership() {
+        let mut source = InMemorySettingsSource::demo();
+        let collections = source.collections();
+        assert_eq!(collections.len(), 1);
+        assert_eq!(collections[0].id, "demo-favourites");
+
+        let members = source.collection_projects("demo-favourites");
+        assert_eq!(members.len(), 1);
+        assert_eq!(members[0].id, "demo-dotfiles");
+        assert!(source.collection_projects("no-such-collection").is_empty());
+
+        // Create validates; assign dedups; unassign removes.
+        assert!(source.create_collection("   ").is_err());
+        source.create_collection("  Work stuff  ").unwrap();
+        let created = source
+            .collections()
+            .iter()
+            .find(|c| c.name == "Work stuff")
+            .unwrap()
+            .clone();
+        assert_eq!(created.name, "Work stuff", "name stored trimmed");
+
+        source.assign_project(&created.id, "demo-monorepo").unwrap();
+        source.assign_project(&created.id, "demo-monorepo").unwrap();
+        assert_eq!(source.collection_projects(&created.id).len(), 1);
+        source
+            .assign_project(&created.id, "no-such-project")
+            .unwrap_err();
+        source
+            .assign_project("no-such-collection", "demo-dotfiles")
+            .unwrap_err();
+
+        source
+            .unassign_project(&created.id, "demo-monorepo")
+            .unwrap();
+        assert!(source.collection_projects(&created.id).is_empty());
+
+        source.delete_collection(&created.id).unwrap();
+        assert!(source.collections().iter().all(|c| c.id != created.id));
+        assert!(source.delete_collection(&created.id).is_err());
     }
 }

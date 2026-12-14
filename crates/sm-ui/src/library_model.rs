@@ -12,7 +12,7 @@
 
 use std::sync::Mutex;
 
-use sm_domain::{ClipboardPort, DomainError, DomainResult};
+use sm_domain::{ClipboardPort, Collection, DomainError, DomainResult};
 
 /// One row of the Library list / inspector.
 ///
@@ -27,9 +27,16 @@ pub struct LibraryRow {
     pub path: String,
     pub starred: bool,
     pub archived: bool,
+    /// Owning project display name (inspector metadata), if any.
+    pub project_name: Option<String>,
+    /// Skill version from frontmatter, if declared.
+    pub version: Option<String>,
+    /// Skill tags from frontmatter (may be empty).
+    pub tags: Vec<String>,
 }
 
 impl LibraryRow {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         id: &str,
         name: &str,
@@ -37,6 +44,9 @@ impl LibraryRow {
         path: &str,
         starred: bool,
         archived: bool,
+        project_name: Option<&str>,
+        version: Option<&str>,
+        tags: Vec<&str>,
     ) -> Self {
         Self {
             id: id.to_string(),
@@ -45,8 +55,41 @@ impl LibraryRow {
             path: path.to_string(),
             starred,
             archived,
+            project_name: project_name.map(str::to_string),
+            version: version.map(str::to_string),
+            tags: tags.iter().map(|t| t.to_string()).collect(),
         }
     }
+}
+
+/// One collection in the Library filter dropdown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CollectionRow {
+    pub id: String,
+    pub name: String,
+}
+
+impl CollectionRow {
+    pub fn new(id: &str, name: &str) -> Self {
+        Self {
+            id: id.to_string(),
+            name: name.to_string(),
+        }
+    }
+}
+
+/// Pure mapping: domain collections -> dropdown rows, sorted by name
+/// (id tiebreak).
+pub fn collection_rows(collections: &[Collection]) -> Vec<CollectionRow> {
+    let mut rows: Vec<CollectionRow> = collections
+        .iter()
+        .map(|c| CollectionRow {
+            id: c.id.to_string(),
+            name: c.name.clone(),
+        })
+        .collect();
+    rows.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+    rows
 }
 
 /// Data source for the Library view.
@@ -65,6 +108,53 @@ pub trait LibrarySource {
 
     /// Set the archived flag for one row. Unknown ids are ignored.
     fn set_archived(&mut self, id: &str, archived: bool);
+
+    /// Preview body text for the inspector "Contents" section:
+    /// the skill file's markdown body with frontmatter stripped and
+    /// truncated (see [`preview_body`]). `None` when unknown/unreadable.
+    fn skill_body(&self, id: &str) -> Option<String>;
+
+    /// All collections, in dropdown display order (sorted by name).
+    fn collections(&self) -> Vec<CollectionRow>;
+
+    /// Restrict `rows()` to skills belonging to projects in the
+    /// collection `id` (`None` = no filter / all collections).
+    /// Unknown/invalid ids yield an empty row list.
+    fn set_collection_filter(&mut self, id: Option<String>);
+
+    /// `(project_id, project_name, project_path)` triples for the
+    /// snap dialog's project dropdown (path = save target), sorted
+    /// by name. (The path element is required to write the snap.)
+    fn project_options(&self) -> Vec<(String, String, String)>;
+}
+
+/// Inspector preview: strip leading YAML frontmatter (`---` fences)
+/// when a closing fence exists, then truncate to 4000 chars.
+/// Content without (complete) frontmatter passes through unchanged
+/// apart from truncation. Pure — unit-tested headless.
+pub fn preview_body(content: &str) -> String {
+    let body = match content
+        .strip_prefix("---\n")
+        .or_else(|| content.strip_prefix("---\r\n"))
+    {
+        Some(rest) => {
+            let mut offset = 0;
+            let mut closing_end = None;
+            for line in rest.split_inclusive('\n') {
+                offset += line.len();
+                if line.trim() == "---" {
+                    closing_end = Some(offset);
+                    break;
+                }
+            }
+            match closing_end {
+                Some(end) => &rest[end..],
+                None => content,
+            }
+        }
+        None => content,
+    };
+    body.chars().take(4000).collect()
 }
 
 /// Indices of the rows matching `query`: case-insensitive substring over
@@ -105,16 +195,45 @@ pub fn secondary_text(row: &LibraryRow) -> String {
 /// this fake remains for tests/dev.
 pub struct InMemoryLibrarySource {
     rows: Vec<LibraryRow>,
+    bodies: std::collections::BTreeMap<String, String>,
+    collections: Vec<CollectionRow>,
+    /// Demo membership by collection id -> project *names* (the fake
+    /// rows carry names, not project ids — see `demo()`).
+    collection_project_names: std::collections::BTreeMap<String, Vec<String>>,
+    collection_filter: Option<String>,
 }
 
 impl InMemoryLibrarySource {
     pub fn new(rows: Vec<LibraryRow>) -> Self {
-        Self { rows }
+        Self {
+            rows,
+            bodies: std::collections::BTreeMap::new(),
+            collections: Vec::new(),
+            collection_project_names: std::collections::BTreeMap::new(),
+            collection_filter: None,
+        }
     }
 
     /// The demo seed set used by the running app until the integrator step.
+    /// Seeds a deterministic preview body per demo skill, one demo
+    /// collection ("demo-favourites" -> the dotfiles project's skills),
+    /// and demo project options for the snap dialog.
     pub fn demo() -> Self {
-        Self::new(demo_rows())
+        let mut source = Self::new(demo_rows());
+        for row in &source.rows {
+            source.bodies.insert(
+                row.id.clone(),
+                format!(
+                    "# {}\n\nDemo preview body for {}.\n\n{}",
+                    row.name, row.name, row.description
+                ),
+            );
+        }
+        source.collections = vec![CollectionRow::new("demo-favourites", "Favourites")];
+        source
+            .collection_project_names
+            .insert("demo-favourites".to_string(), vec!["dotfiles".to_string()]);
+        source
     }
 }
 
@@ -126,7 +245,23 @@ impl Default for InMemoryLibrarySource {
 
 impl LibrarySource for InMemoryLibrarySource {
     fn rows(&self) -> Vec<LibraryRow> {
-        self.rows.clone()
+        match &self.collection_filter {
+            None => self.rows.clone(),
+            Some(collection_id) => {
+                let Some(allowed) = self.collection_project_names.get(collection_id) else {
+                    return Vec::new();
+                };
+                self.rows
+                    .iter()
+                    .filter(|row| {
+                        row.project_name
+                            .as_ref()
+                            .is_some_and(|name| allowed.contains(name))
+                    })
+                    .cloned()
+                    .collect()
+            }
+        }
     }
 
     fn set_starred(&mut self, id: &str, starred: bool) {
@@ -140,6 +275,39 @@ impl LibrarySource for InMemoryLibrarySource {
             row.archived = archived;
         }
     }
+
+    fn skill_body(&self, id: &str) -> Option<String> {
+        self.bodies.get(id).cloned()
+    }
+
+    fn collections(&self) -> Vec<CollectionRow> {
+        self.collections.clone()
+    }
+
+    fn set_collection_filter(&mut self, id: Option<String>) {
+        self.collection_filter = id;
+    }
+
+    fn project_options(&self) -> Vec<(String, String, String)> {
+        demo_project_options()
+    }
+}
+
+/// Demo `(project_id, project_name, project_path)` triples for the
+/// snap dialog (ideally matching the demo rows' project names).
+pub fn demo_project_options() -> Vec<(String, String, String)> {
+    vec![
+        (
+            "demo-dotfiles".to_string(),
+            "dotfiles".to_string(),
+            "/home/tester/dotfiles".to_string(),
+        ),
+        (
+            "demo-monorepo".to_string(),
+            "monorepo".to_string(),
+            "/home/tester/monorepo".to_string(),
+        ),
+    ]
 }
 
 /// Recording [`ClipboardPort`] fake for tests (never touches the real
@@ -194,9 +362,117 @@ impl ClipboardPort for FakeClipboard {
     }
 }
 
+/// Snap-to-Project capture/paste operations for the Library snap
+/// dialog. Production impl (`crate::store_source::StoreSnapSource`)
+/// delegates to the injected `ScreenshotPort` (portal) and
+/// `PastePort` (ydotool via the platform input guard); tests use
+/// [`FakeSnapSource`] — never a real screenshot or keystroke.
+pub trait SnapSource: Send + Sync {
+    /// Capture the full screen as PNG bytes.
+    fn capture_png(&self) -> Result<Vec<u8>, String>;
+
+    /// Paste into the currently focused window (platform-guarded).
+    fn paste(&self) -> Result<(), String>;
+}
+
+/// Recording [`SnapSource`] fake for tests (never touches the real
+/// screen or input). Script failures with `failing_capture` /
+/// `failing_paste`; inspect `capture_count` / `paste_count`.
+#[derive(Debug)]
+pub struct FakeSnapSource {
+    png: Vec<u8>,
+    capture_error: Option<String>,
+    paste_error: Option<String>,
+    captures: Mutex<usize>,
+    pastes: Mutex<usize>,
+}
+
+impl FakeSnapSource {
+    pub fn new(png: Vec<u8>) -> Self {
+        Self {
+            png,
+            capture_error: None,
+            paste_error: None,
+            captures: Mutex::new(0),
+            pastes: Mutex::new(0),
+        }
+    }
+
+    /// Every capture fails with `message` verbatim.
+    pub fn failing_capture(message: &str) -> Self {
+        Self {
+            capture_error: Some(message.to_string()),
+            ..Self::new(Vec::new())
+        }
+    }
+
+    pub fn set_paste_error(&mut self, message: &str) {
+        self.paste_error = Some(message.to_string());
+    }
+
+    pub fn capture_count(&self) -> usize {
+        *self.captures.lock().expect("FakeSnapSource mutex poisoned")
+    }
+
+    pub fn paste_count(&self) -> usize {
+        *self.pastes.lock().expect("FakeSnapSource mutex poisoned")
+    }
+}
+
+impl SnapSource for FakeSnapSource {
+    fn capture_png(&self) -> Result<Vec<u8>, String> {
+        *self.captures.lock().expect("FakeSnapSource mutex poisoned") += 1;
+        match &self.capture_error {
+            Some(error) => Err(error.clone()),
+            None => Ok(self.png.clone()),
+        }
+    }
+
+    fn paste(&self) -> Result<(), String> {
+        *self.pastes.lock().expect("FakeSnapSource mutex poisoned") += 1;
+        match &self.paste_error {
+            Some(error) => Err(error.clone()),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Destination path for a snap saved into a project:
+/// `<project>/.skillmanager/snaps/snap-<unix_secs>.png`.
+pub fn snap_path(project_path: &std::path::Path, unix_secs: u64) -> std::path::PathBuf {
+    project_path
+        .join(".skillmanager")
+        .join("snaps")
+        .join(format!("snap-{unix_secs}.png"))
+}
+
+/// Write `bytes` as a snap under `project_path` (creating
+/// `.skillmanager/snaps/` as needed). Returns the written path.
+pub fn write_snap(
+    project_path: &std::path::Path,
+    bytes: &[u8],
+    unix_secs: u64,
+) -> std::io::Result<std::path::PathBuf> {
+    let path = snap_path(project_path, unix_secs);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&path, bytes)?;
+    Ok(path)
+}
+
 /// DEMO seed rows (see [`InMemoryLibrarySource`]).
 pub fn demo_rows() -> Vec<LibraryRow> {
-    fn r(slug: &str, description: &str, starred: bool, archived: bool) -> LibraryRow {
+    #[allow(clippy::too_many_arguments)]
+    fn r(
+        slug: &str,
+        description: &str,
+        starred: bool,
+        archived: bool,
+        project: Option<&str>,
+        version: Option<&str>,
+        tags: Vec<&str>,
+    ) -> LibraryRow {
         LibraryRow::new(
             slug,
             slug,
@@ -204,6 +480,9 @@ pub fn demo_rows() -> Vec<LibraryRow> {
             &format!("~/.agents/skills/{slug}/SKILL.md"),
             starred,
             archived,
+            project,
+            version,
+            tags,
         )
     }
 
@@ -213,78 +492,117 @@ pub fn demo_rows() -> Vec<LibraryRow> {
             "Extract, merge and summarise PDF documents.",
             true,
             false,
+            Some("dotfiles"),
+            Some("1.2.0"),
+            vec!["pdf", "documents"],
         ),
         r(
             "web-research",
             "Search the web and summarise sources with citations.",
             true,
             false,
+            Some("monorepo"),
+            None,
+            vec!["research"],
         ),
         r(
             "code-review",
             "Review diffs for bugs, style and missing tests.",
             false,
             false,
+            Some("monorepo"),
+            Some("2.0.0"),
+            vec!["git", "quality"],
         ),
         r(
             "commit-messages",
             "Write clear Conventional Commits messages from a diff.",
             false,
             false,
+            Some("dotfiles"),
+            None,
+            vec![],
         ),
         r(
             "documentation-writing",
             "Draft READMEs and runbooks from the code itself.",
             false,
             false,
+            Some("monorepo"),
+            Some("0.9.0"),
+            vec!["docs"],
         ),
         r(
             "spreadsheet-analysis",
             "Clean CSV files and build pivot summaries.",
             false,
             false,
+            None,
+            None,
+            vec!["csv", "data"],
         ),
         r(
             "image-generation",
             "Generate and edit images from text prompts.",
             true,
             false,
+            Some("dotfiles"),
+            Some("3.1.0"),
+            vec!["images"],
         ),
         r(
             "terminal-automation",
             "Script repeatable shell workflows safely.",
             false,
             false,
+            Some("dotfiles"),
+            None,
+            vec!["shell"],
         ),
         r(
             "data-cleaning",
             "Normalise messy datasets before analysis.",
             false,
             false,
+            Some("monorepo"),
+            None,
+            vec!["data"],
         ),
         r(
             "presentation-builder",
             "Turn an outline into a slide deck.",
             false,
             false,
+            None,
+            None,
+            vec![],
         ),
         r(
             "email-drafting",
             "Draft polite, concise email replies.",
             false,
             false,
+            Some("dotfiles"),
+            None,
+            vec!["writing"],
         ),
         r(
             "legacy-web-scraper",
             "Scrape legacy HTML pages that have no API.",
             false,
             true,
+            None,
+            Some("0.1.0"),
+            vec!["legacy"],
         ),
         r(
             "old-ci-scripts",
             "Maintain retired CI shell scripts.",
             false,
             true,
+            Some("monorepo"),
+            None,
+            vec![],
         ),
     ]
 }
@@ -302,6 +620,9 @@ mod tests {
                 "~/skills/pdf-tools/SKILL.md",
                 true,
                 false,
+                Some("dotfiles"),
+                Some("1.0.0"),
+                vec!["pdf"],
             ),
             LibraryRow::new(
                 "b",
@@ -310,6 +631,9 @@ mod tests {
                 "~/skills/csv-cleaner/SKILL.md",
                 false,
                 false,
+                None,
+                None,
+                vec![],
             ),
             LibraryRow::new(
                 "c",
@@ -318,6 +642,9 @@ mod tests {
                 "~/archive/old-scraper/SKILL.md",
                 false,
                 true,
+                None,
+                None,
+                vec![],
             ),
         ]
     }
@@ -416,5 +743,135 @@ mod tests {
             "scripted message must survive in Display: {error}"
         );
         assert!(failing.texts().is_empty());
+    }
+
+    #[test]
+    fn preview_body_strips_frontmatter() {
+        let content = "---\nname: demo\ndescription: Demo skill.\n---\n# Demo\n\nBody text.\n";
+        assert_eq!(preview_body(content), "# Demo\n\nBody text.\n");
+        // CRLF fences work too.
+        let crlf = "---\r\nname: demo\r\n---\r\nBody\r\n";
+        assert_eq!(preview_body(crlf), "Body\r\n");
+    }
+
+    #[test]
+    fn preview_body_passthrough_without_complete_frontmatter() {
+        assert_eq!(preview_body("# Just markdown\n"), "# Just markdown\n");
+        // Unclosed frontmatter: returned whole (never swallowed).
+        let unclosed = "---\nname: demo\ndescription: never closed\n";
+        assert_eq!(preview_body(unclosed), unclosed);
+        assert_eq!(preview_body(""), "");
+    }
+
+    #[test]
+    fn preview_body_truncates_to_4000_chars() {
+        let long = "a".repeat(5000);
+        let preview = preview_body(&long);
+        assert_eq!(preview.chars().count(), 4000);
+        // Truncation counts chars, not bytes (multi-byte safe).
+        let unicode = "é".repeat(4500);
+        assert_eq!(preview_body(&unicode).chars().count(), 4000);
+    }
+
+    #[test]
+    fn demo_fake_skill_body_roundtrip() {
+        let source = InMemoryLibrarySource::demo();
+        let body = source.skill_body("pdf-processing").unwrap();
+        assert!(body.contains("pdf-processing"), "body was: {body}");
+        assert!(source.skill_body("no-such-skill").is_none());
+        // Plain `new` sources have no bodies.
+        let bare = InMemoryLibrarySource::new(fixture());
+        assert!(bare.skill_body("a").is_none());
+    }
+
+    #[test]
+    fn fake_collection_filter_narrows_to_member_projects() {
+        let mut source = InMemoryLibrarySource::demo();
+        let all = source.rows();
+        assert!(all.len() >= 12);
+
+        let collections = source.collections();
+        assert_eq!(collections.len(), 1);
+        assert_eq!(collections[0].id, "demo-favourites");
+
+        source.set_collection_filter(Some("demo-favourites".to_string()));
+        let filtered = source.rows();
+        assert!(!filtered.is_empty() && filtered.len() < all.len());
+        assert!(
+            filtered
+                .iter()
+                .all(|r| r.project_name.as_deref() == Some("dotfiles")),
+            "favourites = dotfiles project skills only"
+        );
+
+        // Unknown collection -> empty; clearing restores everything.
+        source.set_collection_filter(Some("no-such-collection".to_string()));
+        assert!(source.rows().is_empty());
+        source.set_collection_filter(None);
+        assert_eq!(source.rows().len(), all.len());
+
+        // Project options for the snap dialog.
+        assert_eq!(source.project_options(), demo_project_options());
+    }
+
+    #[test]
+    fn collection_rows_sort_by_name() {
+        use sm_domain::{Collection, CollectionId};
+        let collections = vec![
+            Collection {
+                id: CollectionId::new(),
+                name: "zeta".to_string(),
+            },
+            Collection {
+                id: CollectionId::new(),
+                name: "alpha".to_string(),
+            },
+        ];
+        let rows = collection_rows(&collections);
+        assert_eq!(
+            rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+            ["alpha", "zeta"]
+        );
+        assert!(collection_rows(&[]).is_empty());
+    }
+
+    #[test]
+    fn snap_path_shape_and_write_snap_roundtrip() {
+        use std::path::{Path, PathBuf};
+        assert_eq!(
+            snap_path(Path::new("/proj"), 42),
+            PathBuf::from("/proj/.skillmanager/snaps/snap-42.png")
+        );
+
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let root =
+            std::env::temp_dir().join(format!("sm-ui-snap-write-{}-{nanos}", std::process::id()));
+        let written = write_snap(&root, b"\x89PNG-fake", 7).unwrap();
+        assert_eq!(written, snap_path(&root, 7));
+        assert_eq!(
+            std::fs::read(&written).unwrap().as_slice(),
+            b"\x89PNG-fake".as_slice()
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn fake_snap_source_records_and_scripts_errors() {
+        let fake = FakeSnapSource::new(vec![1, 2, 3]);
+        assert_eq!(fake.capture_png().unwrap(), vec![1, 2, 3]);
+        fake.paste().unwrap();
+        assert_eq!(fake.capture_count(), 1);
+        assert_eq!(fake.paste_count(), 1);
+
+        let failing = FakeSnapSource::failing_capture("portal dismissed");
+        assert_eq!(failing.capture_png().unwrap_err(), "portal dismissed");
+        assert_eq!(failing.capture_count(), 1);
+
+        let mut paste_failing = FakeSnapSource::new(vec![]);
+        paste_failing.set_paste_error("ydotool unavailable");
+        assert_eq!(paste_failing.paste().unwrap_err(), "ydotool unavailable");
+        assert_eq!(paste_failing.paste_count(), 1);
     }
 }

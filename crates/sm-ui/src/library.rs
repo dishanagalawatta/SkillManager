@@ -38,7 +38,9 @@ use relm4::prelude::*;
 use sm_core::formats::{ClientKind, format_reference};
 use sm_domain::ClipboardPort;
 
-use crate::library_model::{LibraryRow, LibrarySource, filter_rows, secondary_text};
+use crate::library_model::{
+    LibraryRow, LibrarySource, SnapSource, filter_rows, secondary_text, write_snap,
+};
 
 /// Initialisation payload: the data source the view reads through,
 /// plus the clipboard the inspector's "Copy reference" writes to.
@@ -46,6 +48,7 @@ use crate::library_model::{LibraryRow, LibrarySource, filter_rows, secondary_tex
 pub struct LibraryInit {
     pub source: Box<dyn LibrarySource>,
     pub clipboard: Arc<dyn ClipboardPort>,
+    pub snap: Arc<dyn SnapSource>,
 }
 
 #[derive(Debug)]
@@ -64,6 +67,20 @@ pub enum LibraryMsg {
     /// navigating back to Library, so skills indexed while on another
     /// page — e.g. Settings add-project — appear without a restart).
     Refresh,
+    /// Empty-state "Open Settings" button clicked — forwarded to the
+    /// shell as [`LibraryOutput::GoToSettings`].
+    GoToSettingsClicked,
+    /// Collections dropdown changed (`None` = all collections).
+    CollectionSelected(Option<String>),
+    /// Header "Snap" button clicked — opens the snap dialog.
+    OpenSnapDialog,
+}
+
+/// What the Library asks the shell to do. Forwarded in `app.rs` to a
+/// page switch, keeping navigation ownership in the shell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LibraryOutput {
+    GoToSettings,
 }
 
 /// Pure inspector snapshot for one row (or the empty state). Split out of
@@ -77,6 +94,30 @@ pub struct InspectorSnapshot {
     pub archived: bool,
     pub star_label: String,
     pub archive_label: String,
+    /// Display strings for the metadata block ("—" when absent).
+    pub project: String,
+    pub version: String,
+    pub tags: String,
+}
+
+/// Inspector Contents text: the fetched body verbatim, or the
+/// placeholder when there is no usable body. Pure seam so the
+/// fetch-on-every-sync behaviour is testable headless.
+pub fn inspector_body_text(body: Option<String>) -> String {
+    body.filter(|text| !text.trim().is_empty())
+        .unwrap_or_else(|| "No preview available.".to_string())
+}
+
+/// The one body-fetch used by every inspector sync path (init,
+/// selection change, search rebuild, Refresh): read the selected
+/// skill's preview from the source and map it through
+/// [`inspector_body_text`]. Init computes it **before** widget
+/// construction so the watched Contents label is born with the real
+/// preview — a post-`view_output!` field mutation alone never
+/// reaches the widget (no `update()` runs to refresh `#[watch]`
+/// props, and the auto-selected first row emits no SelectRow).
+pub fn fetch_inspector_body(source: &dyn LibrarySource, selected_id: Option<&str>) -> String {
+    inspector_body_text(selected_id.and_then(|id| source.skill_body(id)))
 }
 
 pub fn snapshot_for(row: Option<&LibraryRow>) -> InspectorSnapshot {
@@ -96,6 +137,13 @@ pub fn snapshot_for(row: Option<&LibraryRow>) -> InspectorSnapshot {
                 "Archived".to_string()
             } else {
                 "Archive".to_string()
+            },
+            project: row.project_name.clone().unwrap_or_else(|| "—".to_string()),
+            version: row.version.clone().unwrap_or_else(|| "—".to_string()),
+            tags: if row.tags.is_empty() {
+                "—".to_string()
+            } else {
+                row.tags.join(", ")
             },
         },
         None => InspectorSnapshot {
@@ -160,6 +208,9 @@ pub fn restored_position(
 pub struct Library {
     source: Box<dyn LibrarySource>,
     clipboard: Arc<dyn ClipboardPort>,
+    snap: Arc<dyn SnapSource>,
+    /// Kept for the snap dialog's transient parent lookup.
+    search_entry: gtk4::SearchEntry,
     /// Full row set, shared with the list factory's bind closure so rows
     /// always render the latest starred/archived state.
     rows: Rc<RefCell<Vec<LibraryRow>>>,
@@ -178,7 +229,19 @@ pub struct Library {
     inspector_archived: bool,
     star_label: String,
     archive_label: String,
+    inspector_project: String,
+    inspector_version: String,
+    inspector_tags: String,
+    /// Preview body for the selected skill (fetched on selection
+    /// change only — see `sync_inspector`).
+    inspector_body: String,
     copy_status: String,
+    /// Icon+label toggles built imperatively (bindings have no
+    /// always-show-image on ToggleButton); synced in `sync_inspector`.
+    star_toggle: gtk4::ToggleButton,
+    archive_toggle: gtk4::ToggleButton,
+    star_text: gtk4::Label,
+    archive_text: gtk4::Label,
     // Programmatic `#[watch] set_active` flips on the inspector toggles
     // emit `toggled` just like a user click. Queues of expected echo
     // values let `update` tell echoes (ignore) from genuine clicks
@@ -203,6 +266,18 @@ impl Library {
     /// both track search edits and inventory changes via `#[watch]`.
     fn empty_state(&self) -> Option<&'static str> {
         empty_state_text(self.rows.borrow().len(), self.filtered.len())
+    }
+
+    /// True when the inventory itself is empty (big empty state with
+    /// the Open Settings action replaces the list pane).
+    fn show_empty_inventory(&self) -> bool {
+        self.rows.borrow().is_empty()
+    }
+
+    /// True when the inventory is non-empty but the filter matches
+    /// nothing (small text-only line under the list).
+    fn show_no_match(&self) -> bool {
+        !self.rows.borrow().is_empty() && self.filtered.is_empty()
     }
 
     /// Refresh the inspector snapshot fields from the selected row.
@@ -230,6 +305,27 @@ impl Library {
         self.inspector_archived = snapshot.archived;
         self.star_label = snapshot.star_label;
         self.archive_label = snapshot.archive_label;
+        self.inspector_project = snapshot.project;
+        self.inspector_version = snapshot.version;
+        self.inspector_tags = snapshot.tags;
+        // Drive the imperative icon+label toggles. Programmatic
+        // set_active flips emit `toggled` exactly like the old
+        // #[watch] path — the echo queues above already account for
+        // them (push happens before this point on programmatic syncs).
+        self.star_toggle.set_active(self.inspector_starred);
+        self.star_text.set_text(&self.star_label);
+        self.star_toggle
+            .update_property(&[gtk4::accessible::Property::Label(self.star_label.as_str())]);
+        self.archive_toggle.set_active(self.inspector_archived);
+        self.archive_text.set_text(&self.archive_label);
+        self.archive_toggle
+            .update_property(&[gtk4::accessible::Property::Label(
+                self.archive_label.as_str(),
+            )]);
+        // Preview body: recomputed from the same single source of
+        // truth on EVERY sync (init construction, selection change,
+        // search rebuild, Refresh) via `fetch_inspector_body`.
+        self.inspector_body = fetch_inspector_body(&*self.source, self.selected_id.as_deref());
     }
 
     fn refresh_rows(&mut self) {
@@ -333,6 +429,232 @@ impl Library {
         self.refresh_visible_row(&id);
         self.sync_inspector(false);
     }
+
+    /// Build and show the modal "Snap to Project" dialog. All widget
+    /// state (captured bytes, chosen project, status) is local to the
+    /// dialog closures — the Library model only lends its snap
+    /// source, clipboard, project options, and parent window.
+    fn open_snap_dialog(&self) {
+        fn set_status(label: &gtk4::Label, text: &str) {
+            label.set_text(text);
+            label.set_visible(!text.is_empty());
+        }
+
+        let parent = self
+            .search_entry
+            .root()
+            .and_then(|root| root.downcast::<gtk4::Window>().ok());
+
+        let window = gtk4::Window::new();
+        window.set_title(Some("Snap to Project"));
+        window.set_modal(true);
+        window.set_default_size(640, 520);
+        if let Some(parent) = &parent {
+            window.set_transient_for(Some(parent));
+            window.set_destroy_with_parent(true);
+        }
+
+        let content = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+        content.set_margin_start(14);
+        content.set_margin_end(14);
+        content.set_margin_top(14);
+        content.set_margin_bottom(14);
+
+        let heading = gtk4::Label::new(Some("Snap to Project"));
+        heading.set_xalign(0.0);
+        heading.add_css_class("title-2");
+        content.append(&heading);
+
+        let placeholder = gtk4::Label::new(Some("No capture yet"));
+        placeholder.set_halign(gtk4::Align::Center);
+        placeholder.set_vexpand(true);
+        placeholder.add_css_class("sm-page-subtitle");
+        content.append(&placeholder);
+
+        let picture = gtk4::Picture::new();
+        picture.set_visible(false);
+        picture.set_hexpand(true);
+        picture.set_vexpand(true);
+        content.append(&picture);
+
+        let status = gtk4::Label::new(None);
+        status.set_xalign(0.0);
+        status.set_wrap(true);
+        status.set_selectable(true);
+        status.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        status.set_visible(false);
+        content.append(&status);
+
+        let captured: Rc<RefCell<Option<Vec<u8>>>> = Rc::new(RefCell::new(None));
+
+        let save_button = gtk4::Button::new();
+        save_button.set_label("Save & copy image");
+        save_button.set_sensitive(false);
+        save_button.set_tooltip_text(Some("Save the capture into the project and copy it"));
+
+        let capture_button = gtk4::Button::new();
+        capture_button.set_label("Capture screen");
+        capture_button.set_tooltip_text(Some("Capture the full screen as a PNG"));
+        {
+            let snap = Arc::clone(&self.snap);
+            let picture = picture.clone();
+            let placeholder = placeholder.clone();
+            let status = status.clone();
+            let save_button = save_button.clone();
+            let captured = Rc::clone(&captured);
+            capture_button.connect_clicked(move |_| match snap.capture_png() {
+                Ok(bytes) => {
+                    match gtk4::gdk::Texture::from_bytes(&gtk4::glib::Bytes::from(&bytes[..])) {
+                        Ok(texture) => {
+                            picture.set_paintable(Some(&texture));
+                            picture.set_visible(true);
+                            placeholder.set_visible(false);
+                            save_button.set_sensitive(true);
+                            *captured.borrow_mut() = Some(bytes);
+                            set_status(&status, "Capture ready.");
+                        }
+                        Err(error) => {
+                            set_status(&status, &format!("Could not display capture: {error}"));
+                        }
+                    }
+                }
+                Err(error) => set_status(&status, &error),
+            });
+        }
+
+        // Project dropdown (id, name, path triples from the source).
+        let options = self.source.project_options();
+        let dropdown = {
+            let labels: Vec<String> = options.iter().map(|(_, name, _)| name.clone()).collect();
+            let label_refs: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
+            let string_list = gtk4::StringList::new(&label_refs);
+            let dropdown = gtk4::DropDown::builder()
+                .model(&string_list)
+                .selected(0)
+                .build();
+            dropdown.update_property(&[gtk4::accessible::Property::Label("Snap project")]);
+            dropdown.set_tooltip_text(Some("Project to save the snap into"));
+            dropdown
+        };
+
+        {
+            let captured = Rc::clone(&captured);
+            let clipboard = Arc::clone(&self.clipboard);
+            let dropdown = dropdown.clone();
+            let status = status.clone();
+            let options = options.clone();
+            save_button.connect_clicked(move |_| {
+                let Some(bytes) = captured.borrow().clone() else {
+                    set_status(&status, "No capture yet — capture the screen first.");
+                    return;
+                };
+                let Some((_, _, path)) = options.get(dropdown.selected() as usize).cloned() else {
+                    set_status(&status, "No project selected to save into.");
+                    return;
+                };
+                let unix_secs = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                match write_snap(std::path::Path::new(&path), &bytes, unix_secs) {
+                    Ok(written) => match clipboard.set_image_png(&bytes) {
+                        Ok(()) => set_status(
+                            &status,
+                            &format!("Saved to {} and copied.", written.display()),
+                        ),
+                        Err(error) => set_status(
+                            &status,
+                            &format!("Saved to {} — copy failed: {error}", written.display()),
+                        ),
+                    },
+                    Err(error) => set_status(&status, &error.to_string()),
+                }
+            });
+        }
+
+        let paste_button = gtk4::Button::new();
+        paste_button.set_label("Paste into focused window");
+        paste_button.set_tooltip_text(Some("Paste the clipboard into the focused window"));
+        {
+            let snap = Arc::clone(&self.snap);
+            let status = status.clone();
+            paste_button.connect_clicked(move |_| match snap.paste() {
+                Ok(()) => set_status(&status, "Paste sent to the focused window."),
+                Err(error) => set_status(&status, &error),
+            });
+        }
+
+        let close_button = gtk4::Button::new();
+        close_button.set_label("Close");
+        {
+            let window = window.clone();
+            close_button.connect_clicked(move |_| window.close());
+        }
+
+        let capture_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        capture_row.append(&capture_button);
+        capture_row.append(&paste_button);
+        content.append(&capture_row);
+
+        let project_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        let project_caption = gtk4::Label::new(Some("Project"));
+        project_caption.add_css_class("caption");
+        project_caption.add_css_class("sm-page-subtitle");
+        project_row.append(&project_caption);
+        project_row.append(&dropdown);
+        content.append(&project_row);
+
+        let action_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        save_button.set_hexpand(true);
+        action_row.append(&save_button);
+        action_row.append(&close_button);
+        content.append(&action_row);
+
+        window.set_child(Some(&content));
+        window.present();
+    }
+}
+
+/// Which inspector toggle a [`labelled_toggle`] click belongs to.
+#[derive(Clone, Copy)]
+enum ToggleKind {
+    Star,
+    Archive,
+}
+
+/// Build an icon+label toggle row (child box: decorative icon +
+/// watched-equivalent text label). Returns the button and its label
+/// so `sync_inspector` can drive both imperatively. Checkbox
+/// accessible role (persistent state switch, as before).
+fn labelled_toggle(
+    icon_name: &str,
+    label: &str,
+    tooltip: &str,
+    kind: ToggleKind,
+    sender: &relm4::Sender<LibraryMsg>,
+) -> (gtk4::ToggleButton, gtk4::Label) {
+    let button = gtk4::ToggleButton::new();
+    let content = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let image = gtk4::Image::from_icon_name(icon_name);
+    image.set_valign(gtk4::Align::Center);
+    image.set_accessible_role(gtk4::AccessibleRole::Presentation);
+    let text = gtk4::Label::new(Some(label));
+    text.set_xalign(0.0);
+    text.set_hexpand(true);
+    content.append(&image);
+    content.append(&text);
+    button.set_child(Some(&content));
+    button.set_tooltip_text(Some(tooltip));
+    button.set_accessible_role(gtk4::AccessibleRole::Checkbox);
+    button.update_property(&[gtk4::accessible::Property::Label(label)]);
+    let toggle_sender = sender.clone();
+    button.connect_toggled(move |btn| {
+        toggle_sender.emit(match kind {
+            ToggleKind::Star => LibraryMsg::StarToggled(btn.is_active()),
+            ToggleKind::Archive => LibraryMsg::ArchiveToggled(btn.is_active()),
+        });
+    });
+    (button, text)
 }
 
 /// Build the virtualised list: factory rows (star indicator + name +
@@ -370,6 +692,16 @@ fn build_list_view(
         // Decorative only: the row name/details carry the meaning.
         star.set_accessible_role(gtk4::AccessibleRole::Presentation);
 
+        // Leading icon tile (generic document glyph; decorative —
+        // the texts beside it carry the accessible content).
+        let tile = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+        tile.add_css_class("sm-icon-tile");
+        tile.set_valign(gtk4::Align::Center);
+        let tile_icon = gtk4::Image::from_icon_name("text-x-generic-symbolic");
+        tile_icon.set_valign(gtk4::Align::Center);
+        tile_icon.set_accessible_role(gtk4::AccessibleRole::Presentation);
+        tile.append(&tile_icon);
+
         let text_box = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
         text_box.set_hexpand(true);
 
@@ -387,8 +719,9 @@ fn build_list_view(
 
         text_box.append(&name_label);
         text_box.append(&detail_label);
-        row_box.append(&star);
+        row_box.append(&tile);
         row_box.append(&text_box);
+        row_box.append(&star);
 
         list_item.set_child(Some(&row_box));
     });
@@ -411,15 +744,22 @@ fn build_list_view(
         else {
             return;
         };
-        let Some(star) = row_box
+        // Child order (see setup): [icon tile, text box, star image].
+        let Some(tile) = row_box
             .first_child()
-            .and_then(|child| child.downcast::<gtk4::Image>().ok())
+            .and_then(|child| child.downcast::<gtk4::Box>().ok())
         else {
             return;
         };
-        let Some(text_box) = star
+        let Some(text_box) = tile
             .next_sibling()
             .and_then(|child| child.downcast::<gtk4::Box>().ok())
+        else {
+            return;
+        };
+        let Some(star) = text_box
+            .next_sibling()
+            .and_then(|child| child.downcast::<gtk4::Image>().ok())
         else {
             return;
         };
@@ -461,7 +801,7 @@ fn build_list_view(
 impl SimpleComponent for Library {
     type Init = LibraryInit;
     type Input = LibraryMsg;
-    type Output = ();
+    type Output = LibraryOutput;
 
     view! {
         gtk::Box {
@@ -470,23 +810,49 @@ impl SimpleComponent for Library {
             set_margin_all: 18,
             set_focusable: true,
 
-            gtk::Label {
-                set_label: "Library",
-                set_xalign: 0.0,
-                add_css_class: "title-1",
+            gtk::Box {
+                set_orientation: gtk::Orientation::Horizontal,
+                set_spacing: 12,
+
+                gtk::Label {
+                    set_label: "Library",
+                    set_xalign: 0.0,
+                    set_hexpand: true,
+                    add_css_class: "title-1",
+                },
+
+                gtk::Button {
+                    // No "camera-symbolic" in Adwaita; camera-photo is
+                    // the verified equivalent glyph.
+                    set_icon_name: "camera-photo-symbolic",
+                    set_label: "Snap",
+                    set_tooltip_text: Some("Capture a screenshot into a project"),
+                    connect_clicked[sender] => move |_| {
+                        sender.input(LibraryMsg::OpenSnapDialog);
+                    },
+                },
             },
 
-            #[name(search_entry)]
-            gtk::SearchEntry {
-                set_placeholder_text: Some("Search skills…"),
-                set_tooltip_text: Some("Search by name, path or description. Esc clears."),
-                connect_search_changed[sender] => move |entry| {
-                    sender.input(LibraryMsg::SearchChanged(entry.text().to_string()));
+            gtk::Box {
+                set_orientation: gtk::Orientation::Horizontal,
+                set_spacing: 8,
+
+                #[name(search_entry)]
+                gtk::SearchEntry {
+                    set_hexpand: true,
+                    set_placeholder_text: Some("Search skills…"),
+                    set_tooltip_text: Some("Search by name, path or description. Esc clears."),
+                    connect_search_changed[sender] => move |entry| {
+                        sender.input(LibraryMsg::SearchChanged(entry.text().to_string()));
+                    },
+                    connect_stop_search[sender] => move |entry| {
+                        entry.set_text("");
+                        sender.input(LibraryMsg::SearchChanged(String::new()));
+                    },
                 },
-                connect_stop_search[sender] => move |entry| {
-                    entry.set_text("");
-                    sender.input(LibraryMsg::SearchChanged(String::new()));
-                },
+
+                #[local_ref]
+                collections_dropdown -> gtk::DropDown {},
             },
 
             gtk::Box {
@@ -501,15 +867,55 @@ impl SimpleComponent for Library {
                     gtk::ScrolledWindow {
                         set_vexpand: true,
                         set_hexpand: true,
+                        #[watch]
+                        set_visible: !model.show_empty_inventory(),
                         #[local_ref]
                         list_view -> gtk::ListView {}
+                    },
+
+                    // Empty-inventory state (fresh install): icon +
+                    // title + guidance + action. The no-match-below
+                    // state stays a small text line.
+                    gtk::Box {
+                        set_orientation: gtk::Orientation::Vertical,
+                        set_spacing: 10,
+                        set_halign: gtk::Align::Center,
+                        set_valign: gtk::Align::Center,
+                        set_hexpand: true,
+                        set_vexpand: true,
+                        #[watch]
+                        set_visible: model.show_empty_inventory(),
+
+                        #[local_ref]
+                        empty_icon -> gtk::Image {},
+
+                        gtk::Label {
+                            set_label: "No skills found yet",
+                            set_halign: gtk::Align::Center,
+                            add_css_class: "title-2",
+                        },
+                        gtk::Label {
+                            set_label: "Add a project in Settings and SkillManager will index its SKILL.md files.",
+                            set_halign: gtk::Align::Center,
+                            set_wrap: true,
+                            add_css_class: "sm-page-subtitle",
+                        },
+                        gtk::Button {
+                            set_label: "Open Settings",
+                            set_halign: gtk::Align::Center,
+                            add_css_class: "suggested-action",
+                            set_tooltip_text: Some("Open Settings to add a project"),
+                            connect_clicked[sender] => move |_| {
+                                sender.input(LibraryMsg::GoToSettingsClicked);
+                            },
+                        },
                     },
 
                     gtk::Label {
                         #[watch]
                         set_label: model.empty_state().unwrap_or(""),
                         #[watch]
-                        set_visible: model.empty_state().is_some(),
+                        set_visible: model.show_no_match(),
                         set_wrap: true,
                         set_halign: gtk::Align::Center,
                         add_css_class: "sm-page-subtitle",
@@ -542,18 +948,80 @@ impl SimpleComponent for Library {
                             #[watch]
                             set_visible: model.selected_id.is_some(),
 
-                            gtk::Label {
-                                #[watch]
-                                set_label: &model.inspector_name,
-                                set_xalign: 0.0,
-                                set_wrap: true,
-                                add_css_class: "title-2",
+                            gtk::Box {
+                                set_orientation: gtk::Orientation::Horizontal,
+                                set_spacing: 10,
+
+                                #[local_ref]
+                                inspector_tile -> gtk::Box {},
+
+                                gtk::Label {
+                                    #[watch]
+                                    set_label: &model.inspector_name,
+                                    set_xalign: 0.0,
+                                    set_wrap: true,
+                                    set_hexpand: true,
+                                    add_css_class: "title-2",
+                                },
                             },
+
+                            gtk::Box {
+                                set_orientation: gtk::Orientation::Vertical,
+                                set_spacing: 2,
+
+                                gtk::Box {
+                                    set_orientation: gtk::Orientation::Horizontal,
+                                    set_spacing: 8,
+                                    gtk::Label {
+                                        set_label: "Project",
+                                        add_css_class: "sm-metadata-label",
+                                    },
+                                    gtk::Label {
+                                        #[watch]
+                                        set_label: &model.inspector_project,
+                                        set_xalign: 0.0,
+                                        set_hexpand: true,
+                                        set_ellipsize: gtk::pango::EllipsizeMode::End,
+                                    },
+                                },
+                                gtk::Box {
+                                    set_orientation: gtk::Orientation::Horizontal,
+                                    set_spacing: 8,
+                                    gtk::Label {
+                                        set_label: "Version",
+                                        add_css_class: "sm-metadata-label",
+                                    },
+                                    gtk::Label {
+                                        #[watch]
+                                        set_label: &model.inspector_version,
+                                        set_xalign: 0.0,
+                                        set_hexpand: true,
+                                        set_ellipsize: gtk::pango::EllipsizeMode::End,
+                                    },
+                                },
+                                gtk::Box {
+                                    set_orientation: gtk::Orientation::Horizontal,
+                                    set_spacing: 8,
+                                    gtk::Label {
+                                        set_label: "Tags",
+                                        add_css_class: "sm-metadata-label",
+                                    },
+                                    gtk::Label {
+                                        #[watch]
+                                        set_label: &model.inspector_tags,
+                                        set_xalign: 0.0,
+                                        set_hexpand: true,
+                                        set_ellipsize: gtk::pango::EllipsizeMode::End,
+                                    },
+                                },
+                            },
+
                             gtk::Label {
                                 #[watch]
                                 set_label: &model.inspector_path,
                                 set_xalign: 0.0,
                                 set_wrap: true,
+                                set_selectable: true,
                                 add_css_class: "sm-skill-detail",
                                 add_css_class: "caption",
                             },
@@ -567,28 +1035,33 @@ impl SimpleComponent for Library {
 
                             gtk::Separator {},
 
-                            #[name(star_toggle)]
-                            gtk::ToggleButton {
-                                #[watch]
-                                set_active: model.inspector_starred,
-                                #[watch]
-                                set_label: &model.star_label,
-                                set_tooltip_text: Some("Star or unstar this skill"),
-                                connect_toggled[sender] => move |btn| {
-                                    sender.input(LibraryMsg::StarToggled(btn.is_active()));
+                            gtk::Label {
+                                set_label: "Contents",
+                                set_xalign: 0.0,
+                                add_css_class: "title-4",
+                            },
+                            gtk::ScrolledWindow {
+                                set_max_content_height: 180,
+                                set_propagate_natural_height: true,
+                                gtk::Label {
+                                    #[watch]
+                                    set_label: &model.inspector_body,
+                                    set_xalign: 0.0,
+                                    set_wrap: true,
+                                    set_justify: gtk::Justification::Left,
+                                    set_selectable: true,
                                 },
                             },
-                            #[name(archive_toggle)]
-                            gtk::ToggleButton {
-                                #[watch]
-                                set_active: model.inspector_archived,
-                                #[watch]
-                                set_label: &model.archive_label,
-                                set_tooltip_text: Some("Archive or restore this skill"),
-                                connect_toggled[sender] => move |btn| {
-                                    sender.input(LibraryMsg::ArchiveToggled(btn.is_active()));
-                                },
-                            },
+
+                            gtk::Separator {},
+
+                            // Imperative icon+label toggles (see
+                            // `labelled_toggle`); synced from
+                            // `sync_inspector`, not #[watch].
+                            #[local_ref]
+                            star_toggle -> gtk::ToggleButton {},
+                            #[local_ref]
+                            archive_toggle -> gtk::ToggleButton {},
                             gtk::Button {
                                 set_label: "Copy reference",
                                 add_css_class: "suggested-action",
@@ -630,9 +1103,63 @@ impl SimpleComponent for Library {
         let rows = Rc::new(RefCell::new(initial_rows));
         let (list_view, selection, store) = build_list_view(rows.clone(), &filtered);
 
+        // Collections filter dropdown: index 0 = "All collections".
+        let collections = init.source.collections();
+        let collections_dropdown_widget = {
+            let mut labels = vec!["All collections".to_string()];
+            labels.extend(collections.iter().map(|c| c.name.clone()));
+            let label_refs: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
+            let string_list = gtk4::StringList::new(&label_refs);
+            let dropdown = gtk4::DropDown::builder()
+                .model(&string_list)
+                .selected(0)
+                .build();
+            let dropdown_collections = collections.clone();
+            let dropdown_sender = sender.input_sender().clone();
+            dropdown.connect_notify(Some("selected"), move |dropdown, _param| {
+                let index = dropdown.selected() as usize;
+                let selected = if index == 0 {
+                    None
+                } else {
+                    dropdown_collections.get(index - 1).map(|c| c.id.clone())
+                };
+                dropdown_sender.emit(LibraryMsg::CollectionSelected(selected));
+            });
+            dropdown.update_property(&[gtk4::accessible::Property::Label("Collection filter")]);
+            dropdown.set_tooltip_text(Some("Filter by collection"));
+            dropdown
+        };
+
+        let (star_toggle_widget, star_text_widget) = labelled_toggle(
+            "starred-symbolic",
+            &snapshot.star_label,
+            "Star or unstar this skill",
+            ToggleKind::Star,
+            sender.input_sender(),
+        );
+        // No archive glyph in Adwaita; folder ("file away") is the
+        // closest honest metaphor.
+        let (archive_toggle_widget, archive_text_widget) = labelled_toggle(
+            "folder-symbolic",
+            &snapshot.archive_label,
+            "Archive or restore this skill",
+            ToggleKind::Archive,
+            sender.input_sender(),
+        );
+
+        // Born-with-correct-preview: compute BEFORE `view_output!`
+        // constructs the watched Contents label (see
+        // `fetch_inspector_body`). A post-construction sync alone
+        // never reaches the widget — no update() runs to refresh the
+        // #[watch] when the auto-selected first row emits nothing.
+        let initial_inspector_body = fetch_inspector_body(&*init.source, selected_id.as_deref());
+
         let mut model = Library {
             source: init.source,
             clipboard: init.clipboard,
+            snap: init.snap,
+            // Replaced with the real search entry after `view_output!`.
+            search_entry: gtk4::SearchEntry::new(),
             rows,
             query: String::new(),
             filtered,
@@ -646,7 +1173,18 @@ impl SimpleComponent for Library {
             inspector_archived: snapshot.archived,
             star_label: snapshot.star_label,
             archive_label: snapshot.archive_label,
+            inspector_project: snapshot.project,
+            inspector_version: snapshot.version,
+            inspector_tags: snapshot.tags,
+            // Computed before construction (see `fetch_inspector_body`
+            // on `init` above): the watched Contents label is born
+            // with the real preview, not the placeholder.
+            inspector_body: initial_inspector_body,
             copy_status: String::new(),
+            star_toggle: star_toggle_widget.clone(),
+            archive_toggle: archive_toggle_widget.clone(),
+            star_text: star_text_widget.clone(),
+            archive_text: archive_text_widget.clone(),
             expected_star_echoes: VecDeque::new(),
             expected_archive_echoes: VecDeque::new(),
         };
@@ -672,8 +1210,31 @@ impl SimpleComponent for Library {
                 selection_sender.emit(LibraryMsg::SelectRow(id));
             });
 
+        // Imperative decorative widgets (icon tiles) handed to the
+        // view via #[local_ref] — avoids view! icon-name plumbing.
+        let inspector_tile_widget = {
+            let tile = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+            tile.add_css_class("sm-icon-tile");
+            tile.set_valign(gtk4::Align::Center);
+            let icon = gtk4::Image::from_icon_name("text-x-generic-symbolic");
+            icon.set_valign(gtk4::Align::Center);
+            icon.set_accessible_role(gtk4::AccessibleRole::Presentation);
+            tile.append(&icon);
+            tile
+        };
+        let empty_icon_widget = gtk4::Image::from_icon_name("folder-open-symbolic");
+        empty_icon_widget.set_pixel_size(64);
+        empty_icon_widget.set_halign(gtk4::Align::Center);
+        empty_icon_widget.set_accessible_role(gtk4::AccessibleRole::Presentation);
+
         let list_view = &list_view;
+        let inspector_tile = &inspector_tile_widget;
+        let empty_icon = &empty_icon_widget;
+        let star_toggle = &star_toggle_widget;
+        let archive_toggle = &archive_toggle_widget;
+        let collections_dropdown = &collections_dropdown_widget;
         let widgets = view_output!();
+        model.search_entry = widgets.search_entry.clone();
 
         // Accessibility (GTK 4.14 GtkAccessible API): the search entry has
         // no visible label, so give it one explicitly; the inspector
@@ -684,12 +1245,7 @@ impl SimpleComponent for Library {
         widgets
             .search_entry
             .update_property(&[gtk4::accessible::Property::Label("Search skills")]);
-        widgets
-            .star_toggle
-            .set_accessible_role(gtk4::AccessibleRole::Checkbox);
-        widgets
-            .archive_toggle
-            .set_accessible_role(gtk4::AccessibleRole::Checkbox);
+        // (Star/Archive checkbox roles are set in `labelled_toggle`.)
 
         // Pre-select the first row so the inspector opens populated
         // (subject to the empty-library case, where the placeholder shows).
@@ -701,7 +1257,7 @@ impl SimpleComponent for Library {
         ComponentParts { model, widgets }
     }
 
-    fn update(&mut self, msg: Self::Input, _sender: ComponentSender<Self>) {
+    fn update(&mut self, msg: Self::Input, sender: ComponentSender<Self>) {
         match msg {
             LibraryMsg::SearchChanged(query) => {
                 self.query = query;
@@ -721,6 +1277,17 @@ impl SimpleComponent for Library {
                     self.copy_status = copy_reference_status(&row, &*self.clipboard);
                 }
             }
+            LibraryMsg::GoToSettingsClicked => {
+                let _ = sender.output(LibraryOutput::GoToSettings);
+            }
+            LibraryMsg::CollectionSelected(collection_id) => {
+                self.source.set_collection_filter(collection_id);
+                self.copy_status.clear();
+                self.refresh_rows();
+                self.rebuild_store();
+                self.sync_inspector(true);
+            }
+            LibraryMsg::OpenSnapDialog => self.open_snap_dialog(),
             LibraryMsg::Refresh => {
                 // Same path as a search rebuild (rows re-read from the
                 // source first): selection restoration and the
@@ -746,6 +1313,9 @@ mod tests {
             "~/.agents/skills/pdf-processing/SKILL.md",
             starred,
             archived,
+            Some("dotfiles"),
+            Some("1.2.0"),
+            vec!["pdf", "docs"],
         )
     }
 
@@ -758,11 +1328,32 @@ mod tests {
         assert_eq!(snap.star_label, "Starred");
         assert_eq!(snap.archive_label, "Archive");
         assert!(snap.starred && !snap.archived);
+        // Metadata display strings.
+        assert_eq!(snap.project, "dotfiles");
+        assert_eq!(snap.version, "1.2.0");
+        assert_eq!(snap.tags, "pdf, docs");
 
         let snap = snapshot_for(Some(&row(false, true)));
         assert_eq!(snap.star_label, "Star");
         assert_eq!(snap.archive_label, "Archived");
         assert!(!snap.starred && snap.archived);
+
+        // Absent metadata renders as the em-dash placeholder.
+        let bare = LibraryRow::new(
+            "id-2",
+            "bare",
+            "",
+            "/bare/SKILL.md",
+            false,
+            false,
+            None,
+            None,
+            vec![],
+        );
+        let snap = snapshot_for(Some(&bare));
+        assert_eq!(snap.project, "—");
+        assert_eq!(snap.version, "—");
+        assert_eq!(snap.tags, "—");
     }
 
     #[test]
@@ -774,6 +1365,53 @@ mod tests {
         // controls never render an empty accessible name.
         assert_eq!(snap.star_label, "Star");
         assert_eq!(snap.archive_label, "Archive");
+    }
+
+    #[test]
+    fn inspector_body_text_fallbacks_and_passthrough() {
+        assert_eq!(inspector_body_text(None), "No preview available.");
+        assert_eq!(
+            inspector_body_text(Some(String::new())),
+            "No preview available."
+        );
+        assert_eq!(
+            inspector_body_text(Some("   \n ".to_string())),
+            "No preview available."
+        );
+        assert_eq!(
+            inspector_body_text(Some("# Title\n\nBody.\n".to_string())),
+            "# Title\n\nBody.\n"
+        );
+    }
+
+    #[test]
+    fn init_body_seam_returns_preview_for_auto_selected_first_row() {
+        // Regression seam for the initial-selection Contents defect:
+        // the old code constructed the model with the placeholder and
+        // only mutated `inspector_body` in a post-`view_output!` init
+        // sync — but Relm4 refreshes #[watch] props only after
+        // update(), and the auto-selected row 0 emits no SelectRow,
+        // so the placeholder stayed on screen forever. The fixed
+        // init path computes the body BEFORE construction via
+        // `fetch_inspector_body`; simulate exactly that here.
+        let source = crate::library_model::InMemoryLibrarySource::demo();
+        let rows = source.rows();
+        let first_id = rows.first().map(|r| r.id.as_str());
+        let body = fetch_inspector_body(&source, first_id);
+        assert!(
+            body.contains("Demo preview body"),
+            "init-selected preview must be real, not placeholder: {body}"
+        );
+        assert_ne!(body, "No preview available.");
+
+        // Selection-change path (same fn): second row, distinct body.
+        let second_id = rows.get(1).map(|r| r.id.as_str());
+        let body2 = fetch_inspector_body(&source, second_id);
+        assert!(body2.contains("Demo preview body"), "body was: {body2}");
+        assert_ne!(body, body2);
+
+        // No selection -> placeholder (init with empty inventory).
+        assert_eq!(fetch_inspector_body(&source, None), "No preview available.");
     }
 
     #[test]
@@ -823,9 +1461,9 @@ mod tests {
     #[test]
     fn restored_position_keeps_visible_selection() {
         let rows = vec![
-            LibraryRow::new("a", "A", "", "/a", false, false),
-            LibraryRow::new("b", "B", "", "/b", false, false),
-            LibraryRow::new("c", "C", "", "/c", false, false),
+            LibraryRow::new("a", "A", "", "/a", false, false, None, None, vec![]),
+            LibraryRow::new("b", "B", "", "/b", false, false, None, None, vec![]),
+            LibraryRow::new("c", "C", "", "/c", false, false, None, None, vec![]),
         ];
         // "c" still visible (filtered subset [0, 2]) -> its position.
         assert_eq!(restored_position(&rows, &[0, 2], Some("c")), Some(1));
@@ -835,8 +1473,8 @@ mod tests {
     #[test]
     fn restored_position_falls_back_to_first_visible() {
         let rows = vec![
-            LibraryRow::new("a", "A", "", "/a", false, false),
-            LibraryRow::new("b", "B", "", "/b", false, false),
+            LibraryRow::new("a", "A", "", "/a", false, false, None, None, vec![]),
+            LibraryRow::new("b", "B", "", "/b", false, false, None, None, vec![]),
         ];
         // Selected row filtered out (or never selected) -> first visible.
         assert_eq!(restored_position(&rows, &[1], Some("a")), Some(0));
@@ -845,7 +1483,17 @@ mod tests {
 
     #[test]
     fn restored_position_none_when_nothing_visible() {
-        let rows = vec![LibraryRow::new("a", "A", "", "/a", false, false)];
+        let rows = vec![LibraryRow::new(
+            "a",
+            "A",
+            "",
+            "/a",
+            false,
+            false,
+            None,
+            None,
+            vec![],
+        )];
         assert_eq!(restored_position(&rows, &[], Some("a")), None);
         assert_eq!(restored_position(&rows, &[], None), None);
         assert_eq!(restored_position(&[], &[], None), None);

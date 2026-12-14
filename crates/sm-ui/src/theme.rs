@@ -33,6 +33,11 @@ pub fn css() -> String {
 .sm-skill-detail {{ color: @sm_muted; font-family: monospace; }}
 .sm-archived {{ opacity: 0.55; }}
 .sm-done {{ text-decoration-line: line-through; }}
+.sm-sidebar {{ background-color: @sm_surface; }}
+.sm-icon-tile {{ background-color: @sm_surface; border-radius: 8px; padding: 6px; }}
+.sm-nav-selected {{ background-color: @sm_accent; color: white; }}
+.sm-pill-selected {{ background-color: @sm_accent; color: white; }}
+.sm-metadata-label {{ color: @sm_muted; font-weight: 600; }}
 ",
         accent = COLOR_ACCENT,
         surface = COLOR_SURFACE,
@@ -93,6 +98,11 @@ mod tests {
             ".sm-skill-detail",
             ".sm-archived",
             ".sm-done",
+            ".sm-sidebar",
+            ".sm-icon-tile",
+            ".sm-nav-selected",
+            ".sm-pill-selected",
+            ".sm-metadata-label",
         ] {
             assert!(css.contains(class), "missing class {class}");
         }
@@ -105,5 +115,10 @@ mod tests {
         assert!(css.contains("font-family: monospace"));
         assert!(css.contains("opacity: 0.55"));
         assert!(css.contains("text-decoration-line: line-through"));
+        // Stage A: sidebar surface, icon tiles, selected nav/pill accents.
+        assert!(css.contains("padding: 6px"));
+        assert!(css.contains("border-radius: 8px"));
+        assert_eq!(css.matches("background-color: @sm_accent").count(), 2);
+        assert!(css.contains("font-weight: 600"));
     }
 }

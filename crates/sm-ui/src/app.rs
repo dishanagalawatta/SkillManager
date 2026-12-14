@@ -16,6 +16,7 @@
 
 use std::sync::Arc;
 
+use gtk4::prelude::*;
 use relm4::Controller;
 use relm4::adw::prelude::*; // NavigationPage/ViewStack/HeaderBar setters used by view!
 use relm4::prelude::*;
@@ -100,6 +101,9 @@ pub struct AppInit {
     pub settings_source: Box<dyn crate::settings_model::SettingsSource>,
     pub tasks_source: Box<dyn crate::tasks_model::TasksSource>,
     pub updates_source: Box<dyn crate::updates::UpdatesSource>,
+    pub commands_source: Box<dyn crate::commands_model::CommandsSource>,
+    pub packages_source: Box<dyn crate::updates::PackagesSource>,
+    pub snap: Arc<dyn crate::library_model::SnapSource>,
     pub clipboard: Arc<dyn sm_domain::ClipboardPort>,
 }
 
@@ -117,6 +121,75 @@ pub struct App {
     /// (pages are registered in `init` before any child is named, so
     /// startup never warns about a missing child — see `init`).
     stack: adw::ViewStack,
+    /// Sidebar buttons by page, synced (active + accent class) on
+    /// every page change, including output-driven switches.
+    nav_buttons: Vec<(Page, gtk4::ToggleButton)>,
+}
+
+/// Sidebar brand header: app icon tile + name + version caption.
+/// Built imperatively (icon tiles stay out of `view!`).
+fn brand_block() -> gtk4::Box {
+    let root = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+    let tile = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+    tile.add_css_class("sm-icon-tile");
+    tile.set_valign(gtk4::Align::Center);
+    let icon = gtk4::Image::from_icon_name("applications-system-symbolic");
+    icon.set_valign(gtk4::Align::Center);
+    icon.set_accessible_role(gtk4::AccessibleRole::Presentation);
+    tile.append(&icon);
+
+    let texts = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    texts.set_hexpand(true);
+    texts.set_valign(gtk4::Align::Center);
+    let title = gtk4::Label::new(Some("SkillManager"));
+    title.set_xalign(0.0);
+    title.add_css_class("title-2");
+    let version = gtk4::Label::new(Some(&format!("Version {}", env!("CARGO_PKG_VERSION"))));
+    version.set_xalign(0.0);
+    version.add_css_class("caption");
+    version.add_css_class("sm-page-subtitle");
+    texts.append(&title);
+    texts.append(&version);
+
+    root.append(&tile);
+    root.append(&texts);
+    root
+}
+
+/// One sidebar destination: icon+label toggle row. The label text is
+/// the accessible name (also set explicitly); the icon is decorative.
+fn nav_button(
+    icon_name: &str,
+    page: Page,
+    active: bool,
+    sender: &relm4::Sender<AppMsg>,
+) -> gtk4::ToggleButton {
+    let label = page.title();
+    let button = gtk4::ToggleButton::new();
+    let content = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+    let image = gtk4::Image::from_icon_name(icon_name);
+    image.set_valign(gtk4::Align::Center);
+    image.set_accessible_role(gtk4::AccessibleRole::Presentation);
+    let text = gtk4::Label::new(Some(label));
+    text.set_xalign(0.0);
+    text.set_hexpand(true);
+    content.append(&image);
+    content.append(&text);
+    button.set_child(Some(&content));
+    button.set_halign(gtk4::Align::Fill);
+    button.set_tooltip_text(Some(label));
+    button.update_property(&[gtk4::accessible::Property::Label(label)]);
+    if active {
+        button.set_active(true);
+        button.add_css_class("sm-nav-selected");
+    }
+    let button_sender = sender.clone();
+    button.connect_toggled(move |btn| {
+        if btn.is_active() {
+            button_sender.emit(AppMsg::SelectPage(page));
+        }
+    });
+    button
 }
 
 #[relm4::component(pub)]
@@ -145,59 +218,19 @@ impl SimpleComponent for App {
                             set_orientation: gtk::Orientation::Vertical,
                             set_spacing: 6,
                             set_margin_all: 12,
+                            add_css_class: "sm-sidebar",
 
-                            gtk::Label {
-                                set_label: "SkillManager",
-                                set_xalign: 0.0,
-                                add_css_class: "title-2",
-                            },
-                            gtk::Label {
-                                set_label: "lane 04b shell",
-                                set_xalign: 0.0,
-                                add_css_class: "sm-page-subtitle",
-                            },
+                            #[local_ref]
+                            brand_block -> gtk::Box {},
 
-                            #[name(library_btn)]
-                            gtk::ToggleButton {
-                                set_label: Page::Library.title(),
-                                set_active: true,
-                                set_tooltip_text: Some("Library"),
-                                connect_toggled[sender] => move |btn| {
-                                    if btn.is_active() {
-                                        sender.input(AppMsg::SelectPage(Page::Library));
-                                    }
-                                },
-                            },
-                            #[name(quickcopy_btn)]
-                            gtk::ToggleButton {
-                                set_label: Page::QuickCopy.title(),
-                                set_tooltip_text: Some("QuickCopy"),
-                                connect_toggled[sender] => move |btn| {
-                                    if btn.is_active() {
-                                        sender.input(AppMsg::SelectPage(Page::QuickCopy));
-                                    }
-                                },
-                            },
-                            #[name(settings_btn)]
-                            gtk::ToggleButton {
-                                set_label: Page::Settings.title(),
-                                set_tooltip_text: Some("Settings"),
-                                connect_toggled[sender] => move |btn| {
-                                    if btn.is_active() {
-                                        sender.input(AppMsg::SelectPage(Page::Settings));
-                                    }
-                                },
-                            },
-                            #[name(updates_btn)]
-                            gtk::ToggleButton {
-                                set_label: Page::Updates.title(),
-                                set_tooltip_text: Some("Updates"),
-                                connect_toggled[sender] => move |btn| {
-                                    if btn.is_active() {
-                                        sender.input(AppMsg::SelectPage(Page::Updates));
-                                    }
-                                },
-                            },
+                            #[local_ref]
+                            library_btn -> gtk::ToggleButton {},
+                            #[local_ref]
+                            quickcopy_btn -> gtk::ToggleButton {},
+                            #[local_ref]
+                            settings_btn -> gtk::ToggleButton {},
+                            #[local_ref]
+                            updates_btn -> gtk::ToggleButton {},
                         },
                     },
                 },
@@ -212,7 +245,6 @@ impl SimpleComponent for App {
                             #[wrap(Some)]
                             set_title_widget = &adw::WindowTitle {
                                 set_title: "SkillManager",
-                                set_subtitle: "lane 04b shell",
                             },
                         },
                         set_content: Some(&stack),
@@ -267,12 +299,16 @@ impl SimpleComponent for App {
             .launch(crate::library::LibraryInit {
                 source: init.source,
                 clipboard: Arc::clone(&init.clipboard),
+                snap: Arc::clone(&init.snap),
             })
-            .detach();
+            .forward(sender.input_sender(), |output| match output {
+                crate::library::LibraryOutput::GoToSettings => AppMsg::SelectPage(Page::Settings),
+            });
 
         let quick_copy = crate::quick_copy::QuickCopy::builder()
             .launch(crate::quick_copy::QuickCopyInit {
                 source: init.quick_source,
+                commands: init.commands_source,
             })
             .detach();
 
@@ -287,8 +323,29 @@ impl SimpleComponent for App {
         let updates = crate::updates::Updates::builder()
             .launch(crate::updates::UpdatesInit {
                 source: init.updates_source,
+                packages: init.packages_source,
             })
             .detach();
+
+        // Sidebar brand + nav buttons (imperative icon+label rows).
+        let brand_block_widget = brand_block();
+        let nav_sender = sender.input_sender().clone();
+        let library_btn_widget =
+            nav_button("folder-open-symbolic", Page::Library, true, &nav_sender);
+        let quickcopy_btn_widget =
+            nav_button("edit-copy-symbolic", Page::QuickCopy, false, &nav_sender);
+        let settings_btn_widget = nav_button(
+            "preferences-system-symbolic",
+            Page::Settings,
+            false,
+            &nav_sender,
+        );
+        let updates_btn_widget = nav_button(
+            "software-update-available-symbolic",
+            Page::Updates,
+            false,
+            &nav_sender,
+        );
 
         let mut model = App {
             page: Page::Library,
@@ -298,8 +355,14 @@ impl SimpleComponent for App {
             updates,
             // Replaced with the real stack widget after `view_output!`.
             stack: adw::ViewStack::new(),
+            nav_buttons: Vec::new(),
         };
 
+        let brand_block = &brand_block_widget;
+        let library_btn = &library_btn_widget;
+        let quickcopy_btn = &quickcopy_btn_widget;
+        let settings_btn = &settings_btn_widget;
+        let updates_btn = &updates_btn_widget;
         let library_page_widget = model.library.widget().clone();
         let library_page = &library_page_widget;
         let quickcopy_page_widget = model.quick_copy.widget().clone();
@@ -338,16 +401,40 @@ impl SimpleComponent for App {
         widgets.settings_btn.set_group(Some(&widgets.library_btn));
         widgets.updates_btn.set_group(Some(&widgets.library_btn));
 
+        model.nav_buttons = vec![
+            (Page::Library, widgets.library_btn.clone()),
+            (Page::QuickCopy, widgets.quickcopy_btn.clone()),
+            (Page::Settings, widgets.settings_btn.clone()),
+            (Page::Updates, widgets.updates_btn.clone()),
+        ];
+
         ComponentParts { model, widgets }
     }
 
     fn update(&mut self, msg: Self::Input, _sender: ComponentSender<Self>) {
         match msg {
             AppMsg::SelectPage(page) => {
+                let changed = self.page != page;
                 self.page = page;
                 // The stack name always resolves: all pages were
                 // registered in `init` before this handle was stored.
                 self.stack.set_visible_child_name(page.name());
+                if changed {
+                    // Sync sidebar active state + accent (covers
+                    // output-driven switches, e.g. Library's
+                    // GoToSettings). The `changed` guard keeps the
+                    // toggled->SelectPage echo from looping: the
+                    // second pass finds the page unchanged.
+                    for (button_page, button) in &self.nav_buttons {
+                        let selected = *button_page == page;
+                        button.set_active(selected);
+                        if selected {
+                            button.add_css_class("sm-nav-selected");
+                        } else {
+                            button.remove_css_class("sm-nav-selected");
+                        }
+                    }
+                }
                 if page == Page::Library {
                     // Re-read the inventory so skills indexed while on
                     // another page (e.g. Settings add/rescan) appear

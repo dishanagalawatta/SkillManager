@@ -80,6 +80,10 @@ pub struct SkillMeta {
     pub description: String,
     #[serde(default)]
     pub project_id: Option<ProjectId>,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 /// User-owned state about a skill, independent of discovery.
