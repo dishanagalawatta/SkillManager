@@ -149,14 +149,19 @@ impl PackagesSource for FakePackagesSource {
         if url.trim().is_empty() {
             return Err("Package URL must not be empty.".to_string());
         }
+        let display_name = name
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| package_name_from_url(url));
+        // Mirror the Store impl's already-installed guard.
+        if self.packages.iter().any(|p| p.source_url == url.trim()) {
+            return Err(format!("{display_name} is already installed."));
+        }
         self.next_id += 1;
         self.packages.push(PackageRow {
             id: format!("demo-package-{}", self.next_id),
-            name: name
-                .map(str::trim)
-                .filter(|n| !n.is_empty())
-                .map(str::to_string)
-                .unwrap_or_else(|| package_name_from_url(url)),
+            name: display_name,
             version: Some("0.0.0-demo".to_string()),
             skill_count: 1,
             source_url: url.trim().to_string(),
