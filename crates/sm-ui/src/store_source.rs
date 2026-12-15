@@ -583,6 +583,15 @@ fn parse_command_id(id: &str) -> Result<CommandId, String> {
         .map_err(|_| format!("invalid command id: {id}"))
 }
 
+/// True when `dest` exists as a directory with at least one entry
+/// (the orphan-adoption precondition in `install`).
+fn dest_is_nonempty_dir(dest: &std::path::Path) -> bool {
+    match std::fs::read_dir(dest) {
+        Ok(mut entries) => entries.next().is_some(),
+        Err(_) => false,
+    }
+}
+
 fn parse_package_id(id: &str) -> Result<PackageId, String> {
     uuid::Uuid::parse_str(id)
         .map(PackageId)
@@ -739,27 +748,76 @@ impl PackagesSource for StorePackagesSource {
         if url.trim().is_empty() {
             return Err("Package URL must not be empty.".to_string());
         }
+        let url = url.trim();
+        // Preferred display name wins (catalog installs): repos
+        // sharing a basename ("skills") would otherwise collide
+        // on dest_root/<basename>. Freeform installs derive it.
+        let display_name = name
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| package_name_from_url(url));
         let source = sm_core::packages::PackageSource {
-            // Preferred display name wins (catalog installs): repos
-            // sharing a basename ("skills") would otherwise collide
-            // on dest_root/<basename>. Freeform installs derive it.
-            name: name
-                .map(str::trim)
-                .filter(|n| !n.is_empty())
-                .map(str::to_string)
-                .unwrap_or_else(|| package_name_from_url(url)),
-            url: url.trim().to_string(),
+            name: display_name.clone(),
+            url: url.to_string(),
         };
-        let installed = sm_core::packages::install_package(&*self.git, &source, &self.dest_root)
-            .map_err(|e| e.to_string())?;
+
+        // Already installed (exact source_url — same semantics as
+        // the catalog rows' Installed state)? Belt-and-braces: the
+        // UI hides Install in that state, but a stale view or a
+        // freeform URL re-install must not duplicate rows.
+        let already = self
+            .store
+            .list_packages()
+            .map(|packages| packages.iter().any(|p| p.source_url == url))
+            .unwrap_or(false);
+        if already {
+            return Err(format!("{display_name} is already installed."));
+        }
+
+        let plan =
+            sm_core::packages::install_plan(&source, &self.dest_root).map_err(|e| e.to_string())?;
+        let dest = plan.dest.clone();
+
+        // Orphan adoption: a previous install cloned dest but died
+        // before inserting the package row (interrupted/failed
+        // post-clone step). Cloning again would refuse
+        // ("destination already exists" — with an absolute path in
+        // the UI error) and brick the package forever. Instead, if
+        // dest is a non-empty directory, discover its skills and
+        // adopt the on-disk tree: no clone, version best-effort
+        // from HEAD, then the same upsert/link flow below.
+        let installed = if dest_is_nonempty_dir(&dest) {
+            let outcome = sm_core::discovery::discover_skills(&dest);
+            if outcome.skills.is_empty() {
+                let folder = dest
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| display_name.clone());
+                return Err(format!(
+                    "{display_name} folder exists but contains no skills — \
+                     remove packages/{folder} and retry"
+                ));
+            }
+            let mut package = plan.package.clone();
+            package.version = self.git.head_short(&dest).ok().flatten();
+            sm_core::packages::InstalledPackage {
+                package,
+                dest: dest.clone(),
+                skills: outcome.skills,
+                warnings: outcome.warnings,
+            }
+        } else {
+            sm_core::packages::install_package(&*self.git, &source, &self.dest_root)
+                .map_err(|e| e.to_string())?
+        };
         // Index every discovered skill (projectless; rich fields from
         // discovery, body text intentionally empty — the lean
         // inventory row doesn't carry bodies, files stay the source
         // of truth for content). NOTE: upserts run before the package
-        // row insert; a failure midway leaves indexed skills behind
-        // (idempotent by canonical_path on retry, though the clone
-        // destination refusal means a retry first needs the dest dir
-        // removed — documented, accepted for this lane).
+        // row insert; a failure midway leaves indexed skills (and,
+        // on the clone path, the dest tree) behind — retries now
+        // converge via orphan adoption above instead of refusing.
         let mut ids = Vec::new();
         for skill in &installed.skills {
             let id = self
@@ -830,8 +888,23 @@ mod tests {
     use std::sync::Mutex as StdMutex;
 
     /// Fake git: clone plants one skill (mirrors sm-core's own fake).
+    /// Records clone URLs so adoption tests can assert no clone ran.
     struct FakeGitPort {
         head: Option<String>,
+        clones: StdMutex<Vec<String>>,
+    }
+
+    impl FakeGitPort {
+        fn new(head: Option<String>) -> Self {
+            Self {
+                head,
+                clones: StdMutex::new(Vec::new()),
+            }
+        }
+
+        fn clone_count(&self) -> usize {
+            self.clones.lock().unwrap().len()
+        }
     }
 
     impl GitPort for FakeGitPort {
@@ -841,7 +914,8 @@ mod tests {
         fn is_dirty(&self, _repo: &Path) -> sm_domain::DomainResult<bool> {
             Ok(false)
         }
-        fn clone_repo(&self, _url: &str, dest: &Path) -> sm_domain::DomainResult<()> {
+        fn clone_repo(&self, url: &str, dest: &Path) -> sm_domain::DomainResult<()> {
+            self.clones.lock().unwrap().push(url.to_string());
             let skill_dir = dest.join("skill-one");
             std::fs::create_dir_all(&skill_dir).unwrap();
             std::fs::write(
@@ -1609,9 +1683,7 @@ mod tests {
         std::fs::create_dir_all(&dest_root).unwrap();
 
         let store = Arc::new(sm_store::Store::open_in_memory().unwrap());
-        let git = Arc::new(FakeGitPort {
-            head: Some("abc1234".to_string()),
-        });
+        let git = Arc::new(FakeGitPort::new(Some("abc1234".to_string())));
         let mut source = StorePackagesSource::new(store.clone(), git, dest_root);
 
         assert!(source.install("  ", None).is_err());
@@ -1662,9 +1734,7 @@ mod tests {
         std::fs::create_dir_all(&dest_root).unwrap();
 
         let store = Arc::new(sm_store::Store::open_in_memory().unwrap());
-        let git = Arc::new(FakeGitPort {
-            head: Some("abc1234".to_string()),
-        });
+        let git = Arc::new(FakeGitPort::new(Some("abc1234".to_string())));
         let mut source = StorePackagesSource::new(store.clone(), git, dest_root.clone());
 
         assert_eq!(source.catalog().len(), 7);
@@ -1834,5 +1904,93 @@ mod tests {
         assert!(error.contains("portal dismissed"), "error was: {error}");
         let error = failing.paste().unwrap_err();
         assert!(error.contains("ydotool refused"), "error was: {error}");
+    }
+
+    /// Temp dest_root with a pre-planted orphan package tree
+    /// (cloned earlier, DB row never landed — the reported defect).
+    fn orphan_dest_root(skills: &[(&str, &str)]) -> (PathBuf, PathBuf) {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let root =
+            std::env::temp_dir().join(format!("sm-ui-orphan-{}-{nanos}", std::process::id()));
+        let dest_root = root.join("packages");
+        let dest = dest_root.join("Marketing_Skills");
+        for (dir, name) in skills {
+            let skill_dir = dest.join(dir);
+            std::fs::create_dir_all(&skill_dir).unwrap();
+            std::fs::write(
+                skill_dir.join("SKILL.md"),
+                format!("---\nname: {name}\ndescription: Orphan {name}.\n---\n# {name}\n"),
+            )
+            .unwrap();
+        }
+        (root, dest_root)
+    }
+
+    #[test]
+    fn store_packages_adopts_orphan_dest_without_cloning() {
+        let (root, dest_root) =
+            orphan_dest_root(&[("seo-skill", "seo-skill"), ("ads-skill", "ads-skill")]);
+        let store = Arc::new(sm_store::Store::open_in_memory().unwrap());
+        let git = Arc::new(FakeGitPort::new(Some("def5678".to_string())));
+        let mut source = StorePackagesSource::new(store.clone(), git.clone(), dest_root.clone());
+
+        let url = "https://github.com/coreyhaines31/marketingskills.git";
+        assert_eq!(source.install(url, Some("Marketing Skills")).unwrap(), 2);
+        assert_eq!(git.clone_count(), 0, "adoption must skip clone entirely");
+
+        let packages = source.packages();
+        assert_eq!(packages.len(), 1);
+        assert_eq!(packages[0].name, "Marketing Skills");
+        assert_eq!(packages[0].source_url, url, "source_url stored verbatim");
+        assert_eq!(packages[0].version.as_deref(), Some("def5678"));
+        assert_eq!(packages[0].skill_count, 2);
+        let package_id = PackageId(uuid::Uuid::parse_str(&packages[0].id).unwrap());
+        assert_eq!(store.package_skills(package_id).unwrap().len(), 2);
+        assert_eq!(store.list_skills(None).unwrap().len(), 2);
+
+        // Second install of the same URL: short already-installed error.
+        let error = source.install(url, Some("Marketing Skills")).unwrap_err();
+        assert!(error.contains("already installed"), "error was: {error}");
+        assert!(error.chars().count() < 110, "error was: {error}");
+        assert_eq!(git.clone_count(), 0);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn store_packages_orphan_without_skills_errors_short_and_pathless() {
+        let (root, dest_root) = orphan_dest_root(&[]);
+        // Non-empty dir, but no SKILL.md anywhere inside.
+        let stray = dest_root.join("Marketing_Skills").join("random.txt");
+        std::fs::create_dir_all(stray.parent().unwrap()).unwrap();
+        std::fs::write(&stray, "not a skill\n").unwrap();
+
+        let store = Arc::new(sm_store::Store::open_in_memory().unwrap());
+        let git = Arc::new(FakeGitPort::new(None));
+        let mut source = StorePackagesSource::new(store.clone(), git.clone(), dest_root.clone());
+
+        let error = source
+            .install(
+                "https://github.com/coreyhaines31/marketingskills.git",
+                Some("Marketing Skills"),
+            )
+            .unwrap_err();
+        assert!(error.contains("contains no skills"), "error was: {error}");
+        assert!(
+            !error.contains(&dest_root.to_string_lossy().into_owned()),
+            "error must not leak the absolute dest path: {error}"
+        );
+        assert!(
+            error.chars().count() < 160,
+            "error too long: {} chars: {error}",
+            error.chars().count()
+        );
+        assert_eq!(git.clone_count(), 0, "adoption path must not clone");
+        assert!(source.packages().is_empty(), "nothing installed on failure");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -147,6 +147,22 @@ pub fn brand_icon_name(theme_has_app_icon: bool) -> (&'static str, i32) {
     }
 }
 
+/// Clamp a toast message to a displayable length: trim, and if the
+/// text exceeds 110 chars, truncate at a char boundary to 110 chars
+/// plus `…` (111 chars max). Applied to EVERY toast at the single
+/// `ShowToast` choke point so no long absolute path or wrapped error
+/// can produce a giant full-width toast (status lines keep the full
+/// text). Pure — unit-tested incl. boundary and multibyte cases.
+pub fn toast_text(msg: &str) -> String {
+    let trimmed = msg.trim();
+    if trimmed.chars().count() <= 110 {
+        return trimmed.to_string();
+    }
+    let mut out: String = trimmed.chars().take(110).collect();
+    out.push('…');
+    out
+}
+
 /// Sidebar brand header: app icon tile + name + version caption.
 /// Built imperatively (icon tiles stay out of `view!`). The icon is
 /// resolved against the live icon theme at construction: the
@@ -518,7 +534,7 @@ impl SimpleComponent for App {
                 }
             }
             AppMsg::ShowToast(text) => {
-                let toast = adw::Toast::new(&text);
+                let toast = adw::Toast::new(&toast_text(&text));
                 toast.set_timeout(3);
                 self.toast_overlay.add_toast(toast);
             }
@@ -530,6 +546,34 @@ impl SimpleComponent for App {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn toast_text_trims_and_clamps() {
+        // Short passthrough (trimmed).
+        assert_eq!(toast_text("  Copied: /x  "), "Copied: /x");
+        assert_eq!(toast_text(""), "");
+        // Exact boundary: 110 chars, no ellipsis.
+        let exact = "a".repeat(110);
+        assert_eq!(toast_text(&exact), exact);
+        // One over: 110 chars + ellipsis = 111 chars total.
+        let over = "a".repeat(111);
+        let clamped = toast_text(&over);
+        assert_eq!(clamped.chars().count(), 111);
+        assert!(clamped.ends_with('…'));
+        // Long path-style error (the original defect shape) clamps.
+        let long_path = format!(
+            "package destination already exists: /home/tester/.local/share/skill-manager/packages/{}",
+            "x".repeat(60)
+        );
+        let clamped = toast_text(&long_path);
+        assert!(clamped.chars().count() <= 111, "was: {clamped}");
+        assert!(clamped.ends_with('…'));
+        // Multibyte safe: counts chars, not bytes, no panic mid-char.
+        let unicode = "é".repeat(150);
+        let clamped = toast_text(&unicode);
+        assert_eq!(clamped.chars().count(), 111);
+        assert!(clamped.starts_with("éééé"));
+    }
 
     #[test]
     fn brand_icon_prefers_shipped_logo_else_gear_fallback() {
