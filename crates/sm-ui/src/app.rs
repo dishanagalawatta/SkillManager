@@ -137,11 +137,11 @@ pub const BRAND_ICON_APP: &str = "app.skillmanager.SkillManager";
 /// bare checkout): the previous symbolic gear.
 pub const BRAND_ICON_FALLBACK: &str = "applications-system-symbolic";
 
-/// Pure brand-icon selection: real app logo at 48px when the icon
+/// Pure brand-icon selection: real app logo at 32px when the icon
 /// theme provides it, else the symbolic gear at its previous size.
 pub fn brand_icon_name(theme_has_app_icon: bool) -> (&'static str, i32) {
     if theme_has_app_icon {
-        (BRAND_ICON_APP, 48)
+        (BRAND_ICON_APP, 32)
     } else {
         (BRAND_ICON_FALLBACK, 16)
     }
@@ -533,7 +533,7 @@ mod tests {
 
     #[test]
     fn brand_icon_prefers_shipped_logo_else_gear_fallback() {
-        assert_eq!(brand_icon_name(true), ("app.skillmanager.SkillManager", 48));
+        assert_eq!(brand_icon_name(true), ("app.skillmanager.SkillManager", 32));
         assert_eq!(brand_icon_name(false), ("applications-system-symbolic", 16));
     }
 
