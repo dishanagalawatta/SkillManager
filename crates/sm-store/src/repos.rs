@@ -87,7 +87,8 @@ fn query_link_ids(
     Ok(out)
 }
 
-const SKILL_COLS: &str = "id, canonical_path, name, description, project_id, version, tags";
+const SKILL_COLS: &str =
+    "id, canonical_path, name, description, project_id, version, tags, category";
 
 fn row_to_skill(row: &rusqlite::Row<'_>) -> rusqlite::Result<SkillMeta> {
     Ok(SkillMeta {
@@ -102,6 +103,7 @@ fn row_to_skill(row: &rusqlite::Row<'_>) -> rusqlite::Result<SkillMeta> {
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default(),
+        category: row.get(7).unwrap_or_default(),
     })
 }
 
@@ -286,14 +288,15 @@ impl SkillRepo for Store {
                 tx.execute(
                     "UPDATE skills
                      SET name = ?1, description = ?2, project_id = ?3,
-                         version = ?4, tags = ?5, discovered_at = unixepoch()
-                     WHERE id = ?6",
+                         version = ?4, tags = ?5, category = ?6, discovered_at = unixepoch()
+                     WHERE id = ?7",
                     rusqlite::params![
                         upsert.name,
                         upsert.description,
                         project_id,
                         upsert.version,
                         tags_json,
+                        upsert.category,
                         id.to_string(),
                     ],
                 )
@@ -304,8 +307,8 @@ impl SkillRepo for Store {
                 let id = SkillId::new();
                 tx.execute(
                     "INSERT INTO skills
-                         (id, canonical_path, name, description, project_id, version, tags)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                         (id, canonical_path, name, description, project_id, version, tags, category)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                     rusqlite::params![
                         id.to_string(),
                         path,
@@ -314,6 +317,7 @@ impl SkillRepo for Store {
                         project_id,
                         upsert.version,
                         tags_json,
+                        upsert.category,
                     ],
                 )
                 .map_err(storage_err)?;
@@ -832,6 +836,7 @@ mod tests {
             project_id: None,
             version: Some("1.0.0".to_string()),
             tags: vec!["alpha".to_string()],
+            category: "Testing".to_string(),
             body_text: format!("body of {name}"),
         }
     }

@@ -84,6 +84,10 @@ pub struct SkillMeta {
     pub version: Option<String>,
     #[serde(default)]
     pub tags: Vec<String>,
+    /// Frontmatter `category:` (empty in storage means uncategorised;
+    /// the UI groups these under "General").
+    #[serde(default)]
+    pub category: String,
 }
 
 /// User-owned state about a skill, independent of discovery.

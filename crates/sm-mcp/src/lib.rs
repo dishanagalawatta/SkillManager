@@ -17,20 +17,28 @@
 //! `allow_write == true` (the `--mcp-allow-write` flag at the CLI layer).
 //!
 //! Tools: `skills_search`, `skills_get`, `projects_list`, `commands_list`,
-//! `tasks_list`, `skills_copy`. Only store ids cross the wire — never raw
-//! paths from the caller — so a copy destination derives from the stored
-//! skill/project rows (containment by construction).
+//! `tasks_list`, `packages_list`, `screenshot` (read), plus the
+//! write-gated `skills_copy` and `tasks_add`. Only store ids cross the
+//! wire — never raw paths from the caller — so a copy destination
+//! derives from the stored skill/project rows (containment by
+//! construction).
 
 use std::sync::Arc;
 
+use base64::Engine;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
+use rmcp::model::{CallToolResult, ContentBlock};
 use rmcp::schemars::JsonSchema;
 use rmcp::{Json, ServerHandler, ServiceExt, tool, tool_handler, tool_router};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sm_core::copier::{CopyError, CopyMode};
-use sm_domain::{CommandRepo, DomainError, ProjectId, ProjectRepo, SkillId, SkillRepo, TaskRepo};
+use sm_domain::{
+    CommandRepo, DomainError, PackageRepo, ProjectId, ProjectRepo, ScreenshotPort, SkillId,
+    SkillRepo, TaskRepo,
+};
+use sm_platform::PortalScreenshot;
 use sm_store::Store;
 
 /// Default result cap for `skills_search` when the caller passes no limit.
@@ -38,6 +46,13 @@ pub const DEFAULT_SEARCH_LIMIT: u32 = 20;
 
 /// Exact message returned by `skills_copy` when writes are disabled.
 pub const WRITES_DISABLED_MESSAGE: &str = "writes disabled: start with --mcp-allow-write";
+
+/// Maximum characters of skill-file content returned by `skills_get`
+/// (longer files are truncated with a trailing marker).
+pub const SKILL_BODY_MAX_CHARS: usize = 8000;
+
+/// Marker appended when `skills_get` truncates an over-long body.
+pub const SKILL_BODY_TRUNCATION_MARKER: &str = "\n…[truncated]";
 
 /// One ranked search hit: the lean identity of a skill.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -64,6 +79,12 @@ pub struct SkillDetail {
     /// Owning project uuid (`ProjectId`), when the skill was discovered
     /// under a registered project.
     pub project_id: Option<String>,
+    /// File contents at `canonical_path`, capped at
+    /// [`SKILL_BODY_MAX_CHARS`] characters (plus
+    /// [`SKILL_BODY_TRUNCATION_MARKER`] when truncated). `None` when
+    /// the file cannot be read (missing, unreadable, non-UTF-8).
+    #[serde(default)]
+    pub body: Option<String>,
 }
 
 /// One registered project (`projects_list`).
@@ -100,6 +121,32 @@ pub struct TaskInfo {
     pub title: String,
     pub body: String,
     pub done: bool,
+}
+
+/// One installed skill package (`packages_list`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PackageInfo {
+    /// Package uuid (`PackageId`).
+    pub id: String,
+    pub name: String,
+    /// Installed version (short git HEAD at install time), when known.
+    pub version: Option<String>,
+    pub source_url: String,
+    /// Number of skills linked to the package.
+    pub skill_count: usize,
+}
+
+/// Result of a successful `tasks_add`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreatedTask {
+    /// Task uuid (`TaskId`).
+    pub id: String,
+    pub title: String,
+    pub done: bool,
+    /// Appended sort position (the project's task count before insert).
+    pub sort: i32,
 }
 
 /// Result of a successful `skills_copy` deploy.
@@ -202,17 +249,52 @@ fn parse_id<T: DeserializeOwned>(raw: &str, field: &str) -> Result<T, ToolError>
         .map_err(|_| ToolError::invalid_input(format!("invalid {field}: {raw}")))
 }
 
+/// Read a skill file's contents for `skills_get`: whole file when it
+/// fits, else the first [`SKILL_BODY_MAX_CHARS`] characters plus
+/// [`SKILL_BODY_TRUNCATION_MARKER`]. Unreadable/non-UTF-8 → `None`.
+fn skill_body_excerpt(path: &std::path::Path) -> Option<String> {
+    let content = std::fs::read_to_string(path).ok()?;
+    if content.chars().count() <= SKILL_BODY_MAX_CHARS {
+        Some(content)
+    } else {
+        let mut excerpt: String = content.chars().take(SKILL_BODY_MAX_CHARS).collect();
+        excerpt.push_str(SKILL_BODY_TRUNCATION_MARKER);
+        Some(excerpt)
+    }
+}
+
 /// Agent-facing MCP service: the plain handler layer behind the rmcp facade.
 #[derive(Clone)]
 pub struct McpService {
     pub store: Arc<Store>,
     pub allow_write: bool,
+    /// Capture backend for the `screenshot` tool. Defaults to the
+    /// portal-backed [`PortalScreenshot`] (see [`McpService::new`]);
+    /// tests inject a fake via [`McpService::with_screenshot_port`].
+    pub screenshot: Arc<dyn ScreenshotPort>,
 }
 
 impl McpService {
-    /// Build a service over `store`; `allow_write` gates every write tool.
+    /// Build a service over `store`; `allow_write` gates every write
+    /// tool. The `screenshot` tool uses the production portal capture
+    /// ([`PortalScreenshot::new`]) — constructing it connects to
+    /// nothing; the portal is only engaged per capture call.
     pub fn new(store: Arc<Store>, allow_write: bool) -> Self {
-        Self { store, allow_write }
+        Self::with_screenshot_port(store, allow_write, Arc::new(PortalScreenshot::new()))
+    }
+
+    /// Build a service with an explicit screenshot port (tests, or a
+    /// caller that manages its own capture backend).
+    pub fn with_screenshot_port(
+        store: Arc<Store>,
+        allow_write: bool,
+        screenshot: Arc<dyn ScreenshotPort>,
+    ) -> Self {
+        Self {
+            store,
+            allow_write,
+            screenshot,
+        }
     }
 
     /// Ranked skill search over the whole inventory
@@ -234,16 +316,20 @@ impl McpService {
             .collect())
     }
 
-    /// Fetch one skill by uuid.
+    /// Fetch one skill by uuid, including a capped excerpt of the
+    /// skill file's contents (`body`: `None` when unreadable — see
+    /// [`SkillDetail::body`]).
     pub async fn skills_get(&self, skill_id: String) -> Result<SkillDetail, ToolError> {
         let id: SkillId = parse_id(&skill_id, "skill_id")?;
         let skill = self.store.skill(id)?;
+        let body = skill_body_excerpt(&skill.canonical_path);
         Ok(SkillDetail {
             id: skill.id.to_string(),
             name: skill.name,
             description: skill.description,
             canonical_path: skill.canonical_path.display().to_string(),
             project_id: skill.project_id.map(|p| p.to_string()),
+            body,
         })
     }
 
@@ -299,6 +385,68 @@ impl McpService {
                 done: t.done,
             })
             .collect())
+    }
+
+    /// List every installed skill package with its linked-skill count.
+    pub async fn packages_list(&self) -> Result<Vec<PackageInfo>, ToolError> {
+        let packages = self.store.list_packages()?;
+        let mut out = Vec::with_capacity(packages.len());
+        for package in packages {
+            let skill_count = self.store.package_skills(package.id)?.len();
+            out.push(PackageInfo {
+                id: package.id.to_string(),
+                name: package.name,
+                version: package.version,
+                source_url: package.source_url,
+                skill_count,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Append a task to a project.
+    ///
+    /// WRITE-GATED like `skills_copy`: with `allow_write == false`
+    /// this fails with `writes_disabled` before touching anything.
+    /// The title is trimmed via `sm_core::tasks::new_task` rules
+    /// (empty → `invalid_input`); the new task's `sort` is the
+    /// project's current task count, i.e. it appends at the end.
+    /// Unknown projects are `not_found` (checked before the title).
+    pub async fn tasks_add(
+        &self,
+        project_id: String,
+        title: String,
+    ) -> Result<CreatedTask, ToolError> {
+        if !self.allow_write {
+            return Err(ToolError::writes_disabled());
+        }
+        let project_id_parsed: ProjectId = parse_id(&project_id, "project_id")?;
+        self.store.project(project_id_parsed)?;
+        let mut task = sm_core::tasks::new_task(project_id_parsed, &title)
+            .map_err(|e| ToolError::invalid_input(e.to_string()))?;
+        let existing = self.store.tasks_for_project(project_id_parsed)?;
+        task.sort = i32::try_from(existing.len()).unwrap_or(i32::MAX);
+        self.store.insert_task(&task)?;
+        Ok(CreatedTask {
+            id: task.id.to_string(),
+            title: task.title,
+            done: task.done,
+            sort: task.sort,
+        })
+    }
+
+    /// Capture the full screen as PNG bytes via the screenshot port.
+    ///
+    /// Read-only in MCP terms and deliberately **not** write-gated:
+    /// the portal itself obtains user consent per capture (or via a
+    /// prior PermissionStore grant), so gating here would only block
+    /// agents from asking. The blocking capture runs on
+    /// `spawn_blocking`, off the async executor workers.
+    pub async fn screenshot(&self) -> Result<Vec<u8>, ToolError> {
+        let port = self.screenshot.clone();
+        Ok(tokio::task::spawn_blocking(move || port.capture_full_png())
+            .await
+            .map_err(|e| ToolError::storage_error(format!("screenshot task failed: {e}")))??)
     }
 
     /// Deploy a skill into a project (`<project>/.agents/skills/<folder>`).
@@ -399,6 +547,16 @@ pub struct TasksListRequest {
     pub project_id: String,
 }
 
+/// `tasks_add` tool arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TasksAddRequest {
+    /// Project uuid from `projects_list`.
+    pub project_id: String,
+    /// Task title; trimmed, must be non-empty (`sm_core::tasks` rules).
+    pub title: String,
+}
+
 fn default_copy_mode() -> String {
     "copy".to_string()
 }
@@ -433,8 +591,25 @@ pub struct McpServer {
 
 impl McpServer {
     /// Build a server over `store`; `allow_write` gates write tools.
+    /// The `screenshot` tool uses the production portal capture
+    /// ([`PortalScreenshot::new`], see [`McpService::new`]).
     pub fn new(store: Arc<Store>, allow_write: bool) -> Self {
         Self::from_service(McpService::new(store, allow_write))
+    }
+
+    /// Build a server with an explicit screenshot port (tests, or a
+    /// caller wiring its own capture backend). Same write gating as
+    /// [`McpServer::new`].
+    pub fn with_screenshot_port(
+        store: Arc<Store>,
+        allow_write: bool,
+        screenshot: Arc<dyn ScreenshotPort>,
+    ) -> Self {
+        Self::from_service(McpService::with_screenshot_port(
+            store,
+            allow_write,
+            screenshot,
+        ))
     }
 
     /// Build a server wrapping an existing [`McpService`].
@@ -492,8 +667,10 @@ impl McpServer {
             .map(Json)
     }
 
-    /// Get one skill by uuid (`id` from `skills_search`). Unknown ids are
-    /// a structured `not_found` tool error.
+    /// Get one skill by uuid (`id` from `skills_search`), including a
+    /// capped excerpt of its file contents (`body`, `null` when the
+    /// file is unreadable). Unknown ids are a structured `not_found`
+    /// tool error.
     #[tool(
         name = "skills_get",
         annotations(read_only_hint = true, open_world_hint = false)
@@ -542,6 +719,62 @@ impl McpServer {
         self.service.tasks_list(params.0.project_id).await.map(Json)
     }
 
+    /// List installed skill packages (`id`, `name`, `version`,
+    /// `source_url`) with each one's linked `skill_count`.
+    #[tool(
+        name = "packages_list",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    pub async fn packages_list(
+        &self,
+        _params: Parameters<NoParams>,
+    ) -> Result<Json<Vec<PackageInfo>>, ToolError> {
+        self.service.packages_list().await.map(Json)
+    }
+
+    /// Append a task to a project (`project_id` from `projects_list`).
+    /// The title is trimmed and must be non-empty. Returns the created
+    /// task (`id`, `title`, `done`, appended `sort`). WRITE-GATED:
+    /// refuses with a structured error when writes are disabled
+    /// (server not started with `--mcp-allow-write`).
+    #[tool(
+        name = "tasks_add",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            open_world_hint = false
+        )
+    )]
+    pub async fn tasks_add(
+        &self,
+        params: Parameters<TasksAddRequest>,
+    ) -> Result<Json<CreatedTask>, ToolError> {
+        let req = params.0;
+        self.service
+            .tasks_add(req.project_id, req.title)
+            .await
+            .map(Json)
+    }
+
+    /// Capture the full screen as a PNG image content block. Read-only
+    /// and not write-gated: the screenshot portal itself prompts the
+    /// user for consent per capture.
+    #[tool(
+        name = "screenshot",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    pub async fn screenshot(
+        &self,
+        _params: Parameters<NoParams>,
+    ) -> Result<CallToolResult, ToolError> {
+        let png = self.service.screenshot().await?;
+        let data = base64::engine::general_purpose::STANDARD.encode(png);
+        Ok(CallToolResult::success(vec![ContentBlock::image(
+            data,
+            "image/png",
+        )]))
+    }
+
     /// Deploy a skill into a project under
     /// `<project>/.agents/skills/<skill folder>`. `mode` is `"copy"` or
     /// `"symlink"`. Refuses with a structured error when writes are
@@ -573,7 +806,9 @@ impl ServerHandler for McpServer {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sm_domain::{Command, CommandId, Project, SkillUpsert, Task, TaskId};
+    use sm_domain::{
+        Command, CommandId, DomainResult, Package, PackageId, Project, SkillUpsert, Task, TaskId,
+    };
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -649,6 +884,7 @@ mod tests {
                 project_id: None,
                 version: None,
                 tags: Vec::new(),
+                category: String::new(),
                 body_text: "# Alpha\n".to_string(),
             })
             .unwrap();
@@ -689,6 +925,8 @@ mod tests {
         assert_eq!(detail.id, fx.skill_id.to_string());
         assert_eq!(detail.name, "alpha-skill");
         assert_eq!(detail.project_id, None);
+        // Body excerpt: the fixture SKILL.md contents verbatim.
+        assert_eq!(detail.body.as_deref(), Some("# Alpha\n\nAlpha body.\n"));
 
         let projects = svc.projects_list().await.unwrap();
         assert_eq!(projects.len(), 1);
@@ -896,6 +1134,15 @@ mod tests {
                 "skills_copy",
                 &McpServer::skills_copy_tool_attr().input_schema,
             ),
+            (
+                "packages_list",
+                &McpServer::packages_list_tool_attr().input_schema,
+            ),
+            ("tasks_add", &McpServer::tasks_add_tool_attr().input_schema),
+            (
+                "screenshot",
+                &McpServer::screenshot_tool_attr().input_schema,
+            ),
         ] {
             assert_eq!(
                 schema.get("additionalProperties"),
@@ -913,6 +1160,213 @@ mod tests {
 
     fn args(value: serde_json::Value) -> rmcp::model::JsonObject {
         value.as_object().expect("arguments object").clone()
+    }
+
+    /// Scripted screenshot port: returns fixed PNG bytes or fails.
+    struct FakeScreenshotPort {
+        result: Result<Vec<u8>, String>,
+    }
+
+    impl ScreenshotPort for FakeScreenshotPort {
+        fn capture_full_png(&self) -> DomainResult<Vec<u8>> {
+            match &self.result {
+                Ok(bytes) => Ok(bytes.clone()),
+                Err(message) => Err(DomainError::PlatformUnavailable(message.clone())),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn packages_list_empty_then_seeded() {
+        let fx = make_fixture(true);
+        let svc = &fx.service;
+
+        // No packages installed yet.
+        assert!(svc.packages_list().await.unwrap().is_empty());
+
+        let package = Package {
+            id: PackageId::new(),
+            name: "kit".to_string(),
+            source_url: "https://example.invalid/kit.git".to_string(),
+            version: Some("abc1234".to_string()),
+        };
+        svc.store.insert_package(&package).unwrap();
+
+        let listed = svc.packages_list().await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, package.id.to_string());
+        assert_eq!(listed[0].name, "kit");
+        assert_eq!(listed[0].version.as_deref(), Some("abc1234"));
+        assert_eq!(listed[0].source_url, "https://example.invalid/kit.git");
+        assert_eq!(listed[0].skill_count, 0);
+
+        svc.store
+            .set_package_skills(package.id, &[fx.skill_id])
+            .unwrap();
+        let listed = svc.packages_list().await.unwrap();
+        assert_eq!(listed[0].skill_count, 1);
+    }
+
+    #[tokio::test]
+    async fn tasks_add_gate_append_and_persistence() {
+        // Gate off: refused, nothing created.
+        let fx_off = make_fixture(false);
+        let err = fx_off
+            .service
+            .tasks_add(fx_off.project_id.to_string(), "Nope".to_string())
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "writes_disabled");
+        assert_eq!(err.message, WRITES_DISABLED_MESSAGE);
+        assert!(
+            fx_off
+                .service
+                .store
+                .tasks_for_project(fx_off.project_id)
+                .unwrap()
+                .is_empty(),
+            "gated tasks_add must not create anything"
+        );
+
+        // Gate on: appends with sort = current count, title trimmed.
+        let fx = make_fixture(true);
+        let svc = &fx.service;
+        let first = svc
+            .tasks_add(fx.project_id.to_string(), "  First task  ".to_string())
+            .await
+            .unwrap();
+        assert_eq!(first.title, "First task");
+        assert!(!first.done);
+        assert_eq!(first.sort, 0);
+
+        let second = svc
+            .tasks_add(fx.project_id.to_string(), "Second task".to_string())
+            .await
+            .unwrap();
+        assert_eq!(second.sort, 1);
+
+        // Persisted, read back through the repo in stored order.
+        let persisted = svc.store.tasks_for_project(fx.project_id).unwrap();
+        assert_eq!(persisted.len(), 2);
+        assert_eq!(persisted[0].id.to_string(), first.id);
+        assert_eq!(persisted[0].title, "First task");
+        assert_eq!(persisted[1].id.to_string(), second.id);
+        assert_eq!(persisted[1].sort, 1);
+        let listed = svc.tasks_list(fx.project_id.to_string()).await.unwrap();
+        assert_eq!(listed.len(), 2);
+
+        // Unknown project and empty title are structured errors.
+        let err = svc
+            .tasks_add(ProjectId::new().to_string(), "Ghost".to_string())
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "not_found", "{err}");
+
+        let err = svc
+            .tasks_add(fx.project_id.to_string(), "   ".to_string())
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "invalid_input", "{err}");
+
+        // Neither failure created a task.
+        assert_eq!(svc.store.tasks_for_project(fx.project_id).unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn screenshot_service_and_facade_use_fake_port() {
+        let fx = make_fixture(true);
+        let png = vec![0x89, b'P', b'N', b'G', 13, 10, 26, 10];
+
+        let svc = McpService::with_screenshot_port(
+            fx.service.store.clone(),
+            true,
+            Arc::new(FakeScreenshotPort {
+                result: Ok(png.clone()),
+            }),
+        );
+        assert_eq!(svc.screenshot().await.unwrap(), png);
+
+        // Facade encodes the bytes as a base64 PNG image content block.
+        let server = McpServer::with_screenshot_port(
+            fx.service.store.clone(),
+            true,
+            Arc::new(FakeScreenshotPort {
+                result: Ok(png.clone()),
+            }),
+        );
+        let result = server.screenshot(Parameters(NoParams {})).await.unwrap();
+        assert_eq!(result.is_error, Some(false));
+        let image = result.content[0].as_image().expect("image content block");
+        assert_eq!(image.mime_type, "image/png");
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(&image.data)
+            .unwrap();
+        assert_eq!(decoded, png);
+    }
+
+    #[tokio::test]
+    async fn screenshot_port_failure_is_tool_error() {
+        let fx = make_fixture(true);
+        let svc = McpService::with_screenshot_port(
+            fx.service.store.clone(),
+            true,
+            Arc::new(FakeScreenshotPort {
+                result: Err("fake portal unavailable".to_string()),
+            }),
+        );
+
+        let err = svc.screenshot().await.unwrap_err();
+
+        assert_eq!(err.code, "storage_error", "{err}");
+        assert!(err.message.contains("fake portal unavailable"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn skills_get_body_truncates_and_unreadable_is_none() {
+        let fx = make_fixture(true);
+        let svc = &fx.service;
+
+        // Over-long file: capped at SKILL_BODY_MAX_CHARS + marker.
+        let long_body = "x".repeat(SKILL_BODY_MAX_CHARS + 500);
+        let long_file = fx._tree.write("library/long-skill/SKILL.md", &long_body);
+        let long_id = svc
+            .store
+            .upsert_skill(&SkillUpsert {
+                canonical_path: long_file,
+                name: "long-skill".to_string(),
+                description: "Long body skill.".to_string(),
+                project_id: None,
+                version: None,
+                tags: Vec::new(),
+                category: String::new(),
+                body_text: String::new(),
+            })
+            .unwrap();
+        let detail = svc.skills_get(long_id.to_string()).await.unwrap();
+        let body = detail.body.expect("long file is readable");
+        assert!(body.ends_with(SKILL_BODY_TRUNCATION_MARKER), "{body:.40}…");
+        assert_eq!(
+            body.chars().count(),
+            SKILL_BODY_MAX_CHARS + SKILL_BODY_TRUNCATION_MARKER.chars().count()
+        );
+        assert!(body.starts_with(&"x".repeat(64)));
+
+        // Skill row whose file is gone: body is None, row still served.
+        let ghost_id = svc
+            .store
+            .upsert_skill(&SkillUpsert {
+                canonical_path: fx._tree.root().join("library/ghost/SKILL.md"),
+                name: "ghost-skill".to_string(),
+                description: "File deleted.".to_string(),
+                project_id: None,
+                version: None,
+                tags: Vec::new(),
+                category: String::new(),
+                body_text: String::new(),
+            })
+            .unwrap();
+        let detail = svc.skills_get(ghost_id.to_string()).await.unwrap();
+        assert_eq!(detail.body, None);
     }
 
     #[tokio::test]
@@ -946,10 +1400,13 @@ mod tests {
             names,
             [
                 "commands_list",
+                "packages_list",
                 "projects_list",
+                "screenshot",
                 "skills_copy",
                 "skills_get",
                 "skills_search",
+                "tasks_add",
                 "tasks_list",
             ]
         );

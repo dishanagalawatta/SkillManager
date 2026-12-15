@@ -348,6 +348,7 @@ mod tests {
             project_id: None,
             version: None,
             tags: Vec::new(),
+            category: String::new(),
         }
     }
 
@@ -551,6 +552,7 @@ mod tests {
             project_id: None,
             version: None,
             tags: Vec::new(),
+            category: String::new(),
         };
 
         let err = plan_surgical_sync(&[skill], &project).unwrap_err();

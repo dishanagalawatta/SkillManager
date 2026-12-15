@@ -253,6 +253,7 @@ mod tests {
             project_id: None,
             version: None,
             tags: Vec::new(),
+            category: String::new(),
         }
     }
 

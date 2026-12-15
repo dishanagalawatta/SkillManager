@@ -5,6 +5,7 @@
 //! discovery/parsing/search (02a, this module tree), copier/quick-copy/
 //! commands (02b), packages/git/tasks (02c).
 
+pub mod app_update;
 pub mod commands;
 pub mod copier;
 pub mod discovery;
@@ -17,6 +18,9 @@ pub mod refresh;
 pub mod search;
 pub mod tasks;
 
+pub use app_update::{
+    AppUpdateError, ReleaseInfo, check_latest_release, is_newer, parse_latest_release,
+};
 pub use commands::{merge_order, plan_carry};
 pub use copier::{CopyError, CopyMode, deploy_skill, remove_deployed, skills_dir_for_project};
 pub use discovery::{

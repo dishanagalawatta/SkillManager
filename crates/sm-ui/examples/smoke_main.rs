@@ -1,0 +1,93 @@
+//! Dev-only smoke harness binary (NOT shipped): wires the same
+//! production composition `sm-app` will use, against a file-backed
+//! store under the XDG data dir, so container screenshot smokes can
+//! seed via python/sqlite exactly like the real app.
+//!
+//! Run: `cargo run -p sm-ui --example smoke_main`
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use sm_domain::{ClipboardPort, DomainResult, GitPort, PastePort, ScreenshotPort};
+use sm_ui::library_model::FakeClipboard;
+use sm_ui::{InitialAction, store_source};
+
+/// Minimal git stub: package installs become empty templates.
+struct StubGit;
+
+impl GitPort for StubGit {
+    fn head_short(&self, _repo: &std::path::Path) -> DomainResult<Option<String>> {
+        Ok(None)
+    }
+    fn is_dirty(&self, _repo: &std::path::Path) -> DomainResult<bool> {
+        Ok(false)
+    }
+    fn clone_repo(&self, _url: &str, dest: &std::path::Path) -> DomainResult<()> {
+        std::fs::create_dir_all(dest).map_err(|e| sm_domain::DomainError::Storage(e.to_string()))
+    }
+    fn fetch(&self, _repo: &std::path::Path) -> DomainResult<()> {
+        Ok(())
+    }
+    fn changed_files(&self, _repo: &std::path::Path) -> DomainResult<Vec<PathBuf>> {
+        Ok(Vec::new())
+    }
+}
+
+struct StubScreenshot;
+impl ScreenshotPort for StubScreenshot {
+    fn capture_full_png(&self) -> DomainResult<Vec<u8>> {
+        Err(sm_domain::DomainError::Storage(
+            "smoke harness: no screenshot backend".to_string(),
+        ))
+    }
+}
+
+struct StubPaste;
+impl PastePort for StubPaste {
+    fn paste(&self) -> DomainResult<()> {
+        Ok(())
+    }
+}
+
+fn main() {
+    let data_dir = dirs::data_dir().expect("no data dir");
+    let db_path = data_dir.join("skill-manager").join("skill-manager.db");
+    let store = Arc::new(sm_store::Store::open(&db_path).expect("open store"));
+    let clipboard: Arc<dyn ClipboardPort> = Arc::new(FakeClipboard::new());
+    let portal_available = false;
+    let packages_root = data_dir.join("skill-manager").join("packages");
+    let snap = Arc::new(store_source::StoreSnapSource::new(
+        Arc::new(StubScreenshot),
+        Arc::new(StubPaste),
+    ));
+
+    sm_ui::run(
+        Box::new(store_source::StoreLibrarySource::new(store.clone())),
+        Box::new(store_source::StoreQuickCopySource::new(
+            store.clone(),
+            clipboard.clone(),
+        )),
+        Box::new(store_source::StoreSettingsSource::new(
+            store.clone(),
+            portal_available,
+        )),
+        Box::new(store_source::StoreTasksSource::new(store.clone())),
+        Box::new(store_source::StoreSettingsSource::new(
+            store.clone(),
+            portal_available,
+        )),
+        Box::new(store_source::StoreCommandsSource::new(store.clone())),
+        Box::new(store_source::StorePackagesSource::new(
+            store.clone(),
+            Arc::new(StubGit),
+            packages_root,
+        )),
+        Box::new(store_source::StoreSettingsSource::new(
+            store.clone(),
+            portal_available,
+        )),
+        snap,
+        InitialAction::Library,
+        clipboard,
+    );
+}

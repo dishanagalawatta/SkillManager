@@ -75,6 +75,53 @@ pub fn app_version_string() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
 
+/// Valid appearance values (persisted under the `appearance`
+/// setting): `system` (follow GNOME), `light`, `dark`. Pure.
+pub fn validate_appearance(value: &str) -> Result<(), String> {
+    match value {
+        "system" | "light" | "dark" => Ok(()),
+        other => Err(format!("invalid appearance: {other}")),
+    }
+}
+
+/// Snapshot of store/health facts for the Settings Diagnostics group.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiagnosticsInfo {
+    pub schema_version: i64,
+    pub projects: usize,
+    pub skills: usize,
+    pub packages: usize,
+    pub tasks: usize,
+    pub portal_available: bool,
+    pub db_path: String,
+}
+
+/// Plain-text diagnostics summary (clipboard copy + group rows share
+/// this formatting source). Pure.
+pub fn diagnostics_text(info: &DiagnosticsInfo) -> String {
+    format!(
+        "SkillManager diagnostics\n\
+         Schema version: {}\n\
+         Projects: {}\n\
+         Skills: {}\n\
+         Packages: {}\n\
+         Tasks: {}\n\
+         Global shortcuts portal: {}\n\
+         Database: {}",
+        info.schema_version,
+        info.projects,
+        info.skills,
+        info.packages,
+        info.tasks,
+        if info.portal_available {
+            "available"
+        } else {
+            "unavailable"
+        },
+        info.db_path,
+    )
+}
+
 /// Explanatory text for the "Keyboard Shortcuts" section. Pure —
 /// both branches are unit-tested against the exact user-facing copy.
 pub fn hotkey_guidance(portal_available: bool) -> String {
@@ -112,6 +159,30 @@ pub trait SettingsSource {
 
     /// Remove a project by id.
     fn remove_project(&mut self, id: &str) -> Result<(), String>;
+
+    /// Persisted appearance: `system` (default) | `light` | `dark`.
+    fn appearance(&self) -> String;
+
+    /// Persist an appearance value (validated).
+    fn set_appearance(&mut self, value: &str) -> Result<(), String>;
+
+    /// Persisted window geometry: (width, height, maximized).
+    fn window_state(&self) -> (Option<i32>, Option<i32>, bool);
+
+    /// Persist window geometry (debounced by the caller).
+    fn save_window_state(&mut self, width: i32, height: i32, maximized: bool)
+    -> Result<(), String>;
+
+    /// Last_shell page name (`library`/`quickcopy`/`settings`/
+    /// `updates`), restored on startup unless an explicit initial
+    /// action overrides it.
+    fn last_page(&self) -> Option<String>;
+
+    /// Persist the current shell page name.
+    fn save_last_page(&mut self, page: &str) -> Result<(), String>;
+
+    /// Health snapshot for the Diagnostics group.
+    fn diagnostics(&self) -> DiagnosticsInfo;
 
     /// All collections, in display order (sorted by name).
     fn collections(&self) -> Vec<crate::library_model::CollectionRow>;
@@ -157,6 +228,13 @@ pub struct InMemorySettingsSource {
     version: String,
     next_id: usize,
     next_collection_id: usize,
+    appearance: String,
+    window_width: Option<i32>,
+    window_height: Option<i32>,
+    window_maximized: bool,
+    last_page: Option<String>,
+    /// Scripted update-check result for `check_for_update` (demo).
+    update_check: Result<Option<String>, String>,
 }
 
 impl InMemorySettingsSource {
@@ -171,7 +249,18 @@ impl InMemorySettingsSource {
             version: app_version_string(),
             next_id,
             next_collection_id: 0,
+            appearance: "system".to_string(),
+            window_width: None,
+            window_height: None,
+            window_maximized: false,
+            last_page: None,
+            update_check: Ok(None),
         }
+    }
+
+    /// Script the fake's update-check result (demo/tests).
+    pub fn set_update_check(&mut self, result: Result<Option<String>, String>) {
+        self.update_check = result;
     }
 
     /// The demo seed set used by dev runs until `sm-app` composes the
@@ -316,12 +405,63 @@ impl SettingsSource for InMemorySettingsSource {
     fn app_version(&self) -> String {
         self.version.clone()
     }
+
+    fn appearance(&self) -> String {
+        self.appearance.clone()
+    }
+
+    fn set_appearance(&mut self, value: &str) -> Result<(), String> {
+        validate_appearance(value)?;
+        self.appearance = value.to_string();
+        Ok(())
+    }
+
+    fn window_state(&self) -> (Option<i32>, Option<i32>, bool) {
+        (self.window_width, self.window_height, self.window_maximized)
+    }
+
+    fn save_window_state(
+        &mut self,
+        width: i32,
+        height: i32,
+        maximized: bool,
+    ) -> Result<(), String> {
+        self.window_width = Some(width);
+        self.window_height = Some(height);
+        self.window_maximized = maximized;
+        Ok(())
+    }
+
+    fn last_page(&self) -> Option<String> {
+        self.last_page.clone()
+    }
+
+    fn save_last_page(&mut self, page: &str) -> Result<(), String> {
+        self.last_page = Some(page.to_string());
+        Ok(())
+    }
+
+    fn diagnostics(&self) -> DiagnosticsInfo {
+        DiagnosticsInfo {
+            schema_version: 0,
+            projects: self.projects.len(),
+            skills: 0,
+            packages: 0,
+            tasks: 0,
+            portal_available: self.portal_available,
+            db_path: "/home/tester/.local/share/skill-manager/skill-manager.db".to_string(),
+        }
+    }
 }
 
 /// The demo fake also satisfies the Updates page's tiny trait.
 impl crate::updates::UpdatesSource for InMemorySettingsSource {
     fn app_version(&self) -> String {
         self.version.clone()
+    }
+
+    fn check_for_update(&self) -> Result<Option<String>, String> {
+        self.update_check.clone()
     }
 }
 
@@ -499,5 +639,73 @@ mod tests {
         source.delete_collection(&created.id).unwrap();
         assert!(source.collections().iter().all(|c| c.id != created.id));
         assert!(source.delete_collection(&created.id).is_err());
+    }
+
+    #[test]
+    fn validate_appearance_accepts_only_known_values() {
+        assert!(validate_appearance("system").is_ok());
+        assert!(validate_appearance("light").is_ok());
+        assert!(validate_appearance("dark").is_ok());
+        assert!(validate_appearance("").is_err());
+        assert!(validate_appearance("DARK").is_err());
+        assert!(validate_appearance("sepia").is_err());
+    }
+
+    #[test]
+    fn diagnostics_text_format_exact() {
+        let info = DiagnosticsInfo {
+            schema_version: 3,
+            projects: 2,
+            skills: 41,
+            packages: 1,
+            tasks: 5,
+            portal_available: true,
+            db_path: "/home/tester/.local/share/skill-manager/skill-manager.db".to_string(),
+        };
+        assert_eq!(
+            diagnostics_text(&info),
+            "SkillManager diagnostics\n\
+             Schema version: 3\n\
+             Projects: 2\n\
+             Skills: 41\n\
+             Packages: 1\n\
+             Tasks: 5\n\
+             Global shortcuts portal: available\n\
+             Database: /home/tester/.local/share/skill-manager/skill-manager.db"
+        );
+        let mut info = info;
+        info.portal_available = false;
+        assert!(diagnostics_text(&info).contains("portal: unavailable"));
+    }
+
+    #[test]
+    fn in_memory_appearance_window_lastpage_and_update_check() {
+        use crate::updates::UpdatesSource as _;
+        let mut source = InMemorySettingsSource::demo();
+        assert_eq!(source.appearance(), "system");
+        source.set_appearance("dark").unwrap();
+        assert_eq!(source.appearance(), "dark");
+        assert!(source.set_appearance("sepia").is_err());
+        assert_eq!(source.appearance(), "dark", "failed set keeps old value");
+
+        assert_eq!(source.window_state(), (None, None, false));
+        source.save_window_state(1280, 800, true).unwrap();
+        assert_eq!(source.window_state(), (Some(1280), Some(800), true));
+
+        assert_eq!(source.last_page(), None);
+        source.save_last_page("settings").unwrap();
+        assert_eq!(source.last_page().as_deref(), Some("settings"));
+
+        let diag = source.diagnostics();
+        assert_eq!(diag.projects, 2);
+        assert_eq!(diag.skills, 0);
+        assert!(!diag.db_path.is_empty());
+
+        // Scripted update check round-trips through the trait.
+        assert_eq!(source.check_for_update(), Ok(None));
+        source.set_update_check(Ok(Some("v9.9.9".to_string())));
+        assert_eq!(source.check_for_update(), Ok(Some("v9.9.9".to_string())));
+        source.set_update_check(Err("offline".to_string()));
+        assert_eq!(source.check_for_update(), Err("offline".to_string()));
     }
 }

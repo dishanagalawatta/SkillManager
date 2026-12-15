@@ -1,7 +1,7 @@
 //! Ordered schema migrations. Append only — never edit a shipped migration,
 //! write the next one. `user_version` tracks the applied index (1-based).
 
-pub(crate) const MIGRATIONS: &[&str] = &[V1, V2];
+pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3];
 
 const V1: &str = r"
 CREATE TABLE projects (
@@ -117,15 +117,19 @@ ALTER TABLE skills ADD COLUMN version TEXT;
 ALTER TABLE skills ADD COLUMN tags TEXT NOT NULL DEFAULT '[]';
 ";
 
+const V3: &str = r"
+ALTER TABLE skills ADD COLUMN category TEXT NOT NULL DEFAULT '';
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::Store;
 
     #[test]
-    fn fresh_db_reaches_version_2_with_skill_columns() {
+    fn fresh_db_reaches_latest_with_skill_columns() {
         let store = Store::open_in_memory().unwrap();
-        assert_eq!(store.schema_version().unwrap(), 2);
+        assert_eq!(store.schema_version().unwrap(), MIGRATIONS.len() as i64);
         let conn = store.conn.lock().unwrap();
         let mut stmt = conn.prepare("PRAGMA table_info(skills)").unwrap();
         let names: Vec<String> = stmt
@@ -135,13 +139,14 @@ mod tests {
             .unwrap();
         assert!(names.iter().any(|n| n == "version"), "{names:?}");
         assert!(names.iter().any(|n| n == "tags"), "{names:?}");
+        assert!(names.iter().any(|n| n == "category"), "{names:?}");
     }
 
     #[test]
-    fn v1_only_db_migrates_to_v2_preserving_rows() {
+    fn v1_only_db_migrates_to_latest_preserving_rows() {
         // Hand-build a v1-only database file: apply only V1, stamp
         // user_version=1, seed a project row, then reopen through the
-        // real Store::open path so the sequential runner applies V2.
+        // real Store::open path so the sequential runner applies V2+V3.
         let path = std::env::temp_dir().join(format!(
             "sm-store-migration-v1-v2-{}.db",
             uuid::Uuid::now_v7()
@@ -158,8 +163,8 @@ mod tests {
             .unwrap();
         }
         let store = Store::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 2);
-        // Seeded row survives the V1 -> V2 step untouched.
+        assert_eq!(store.schema_version().unwrap(), MIGRATIONS.len() as i64);
+        // Seeded row survives the V1 -> latest steps untouched.
         assert_eq!(store.project_count().unwrap(), 1);
         let conn = store.conn.lock().unwrap();
         let name: String = conn

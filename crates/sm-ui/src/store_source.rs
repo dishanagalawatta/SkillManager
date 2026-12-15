@@ -25,7 +25,8 @@ use sm_core::{new_task, normalize_sorts, toggle_done};
 use sm_domain::{
     ClipboardPort, Collection, CollectionId, CollectionRepo, Command, CommandId, CommandRepo,
     GitPort, Package, PackageId, PackageRepo, PastePort, Project, ProjectId, ProjectRepo,
-    ScreenshotPort, SkillId, SkillMeta, SkillRepo, SkillUpsert, TaskId, TaskRepo, UserSkillState,
+    ScreenshotPort, SettingsRepo, SkillId, SkillMeta, SkillRepo, SkillUpsert, TaskId, TaskRepo,
+    UserSkillState,
 };
 
 use crate::commands_model::{CommandRow, CommandsSource};
@@ -69,6 +70,8 @@ pub fn rows_from(
                     .and_then(|pid| project_names.get(&pid.to_string()).cloned()),
                 version: meta.version.clone(),
                 tags: meta.tags.clone(),
+                category: meta.category.clone(),
+                project_id: meta.project_id.map(|pid| pid.to_string()),
             }
         })
         .collect();
@@ -481,6 +484,102 @@ impl SettingsSource for StoreSettingsSource {
     fn app_version(&self) -> String {
         app_version_string()
     }
+
+    fn appearance(&self) -> String {
+        self.store
+            .get_setting("appearance")
+            .ok()
+            .flatten()
+            .and_then(|v| v.as_str().map(str::to_string))
+            .filter(|v| crate::settings_model::validate_appearance(v).is_ok())
+            .unwrap_or_else(|| "system".to_string())
+    }
+
+    fn set_appearance(&mut self, value: &str) -> Result<(), String> {
+        crate::settings_model::validate_appearance(value)?;
+        self.store
+            .set_setting("appearance", format!("\"{value}\"").parse().unwrap())
+            .map_err(|e| e.to_string())
+    }
+
+    fn window_state(&self) -> (Option<i32>, Option<i32>, bool) {
+        let get_i64 = |key: &str| {
+            self.store
+                .get_setting(key)
+                .ok()
+                .flatten()
+                .and_then(|v| v.as_i64())
+                .map(|n| n as i32)
+        };
+        let maximized = self
+            .store
+            .get_setting("window_maximized")
+            .ok()
+            .flatten()
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        (get_i64("window_width"), get_i64("window_height"), maximized)
+    }
+
+    fn save_window_state(
+        &mut self,
+        width: i32,
+        height: i32,
+        maximized: bool,
+    ) -> Result<(), String> {
+        self.store
+            .set_setting("window_width", width.to_string().parse().unwrap())
+            .map_err(|e| e.to_string())?;
+        self.store
+            .set_setting("window_height", height.to_string().parse().unwrap())
+            .map_err(|e| e.to_string())?;
+        self.store
+            .set_setting("window_maximized", maximized.to_string().parse().unwrap())
+            .map_err(|e| e.to_string())
+    }
+
+    fn last_page(&self) -> Option<String> {
+        self.store
+            .get_setting("last_page")
+            .ok()
+            .flatten()
+            .and_then(|v| v.as_str().map(str::to_string))
+    }
+
+    fn save_last_page(&mut self, page: &str) -> Result<(), String> {
+        self.store
+            .set_setting("last_page", format!("\"{page}\"").parse().unwrap())
+            .map_err(|e| e.to_string())
+    }
+
+    fn diagnostics(&self) -> crate::settings_model::DiagnosticsInfo {
+        let projects = self.store.list_projects().unwrap_or_default();
+        let tasks_count: usize = projects
+            .iter()
+            .map(|p| {
+                self.store
+                    .tasks_for_project(p.id)
+                    .map(|t| t.len())
+                    .unwrap_or(0)
+            })
+            .sum();
+        crate::settings_model::DiagnosticsInfo {
+            schema_version: self.store.schema_version().unwrap_or(0),
+            projects: projects.len(),
+            skills: self.store.list_skills(None).map(|s| s.len()).unwrap_or(0),
+            packages: self.store.list_packages().map(|p| p.len()).unwrap_or(0),
+            tasks: tasks_count,
+            portal_available: self.portal_available,
+            db_path: dirs::data_dir()
+                .map(|d| {
+                    d.join("skill-manager")
+                        .join("skill-manager.db")
+                        .display()
+                        .to_string()
+                })
+                .unwrap_or_default(),
+        }
+    }
 }
 
 /// The Updates page reads the version through this tiny trait; the
@@ -489,6 +588,30 @@ impl SettingsSource for StoreSettingsSource {
 impl UpdatesSource for StoreSettingsSource {
     fn app_version(&self) -> String {
         app_version_string()
+    }
+
+    fn check_for_update(&self) -> Result<Option<String>, String> {
+        update_check_result(
+            &app_version_string(),
+            sm_core::app_update::check_latest_release(),
+        )
+    }
+}
+
+/// Pure mapping from the core release check to the Updates trait
+/// surface: `Some(tag)` only when the latest release is newer than
+/// the running version. Separated so the network call itself stays
+/// out of unit tests.
+pub fn update_check_result(
+    current: &str,
+    result: Result<Option<sm_core::app_update::ReleaseInfo>, sm_core::app_update::AppUpdateError>,
+) -> Result<Option<String>, String> {
+    match result {
+        Ok(Some(release)) if sm_core::app_update::is_newer(current, &release.tag) => {
+            Ok(Some(release.tag))
+        }
+        Ok(_) => Ok(None),
+        Err(e) => Err(e.to_string()),
     }
 }
 
@@ -828,6 +951,7 @@ impl PackagesSource for StorePackagesSource {
                     description: skill.description.clone(),
                     project_id: None,
                     version: skill.version.clone(),
+                    category: skill.category.clone(),
                     tags: skill.tags.clone(),
                     body_text: String::new(),
                 })
@@ -967,6 +1091,7 @@ mod tests {
             project_id: None,
             version: None,
             tags: Vec::new(),
+            category: String::new(),
         }
     }
 
@@ -1015,6 +1140,12 @@ mod tests {
         assert_eq!(rows[0].project_name.as_deref(), Some("dotfiles"));
         assert_eq!(rows[0].version.as_deref(), Some("1.2.0"));
         assert_eq!(rows[0].tags, ["pdf".to_string(), "docs".to_string()]);
+        assert_eq!(rows[0].category, "");
+        assert_eq!(
+            rows[0].project_id.as_deref(),
+            Some(alpha_project.to_string().as_str())
+        );
+        assert_eq!(rows[1].project_id, None);
         assert_eq!(rows[1].project_name, None);
         assert_eq!(rows[1].version, None);
         assert!(rows[1].tags.is_empty());
@@ -1055,6 +1186,7 @@ mod tests {
                 description: "Demo.".to_string(),
                 project_id: None,
                 version: None,
+                category: String::new(),
                 tags: Vec::new(),
                 body_text: String::new(),
             })
@@ -1088,6 +1220,7 @@ mod tests {
                 description: "A demo skill for the wiring test.".to_string(),
                 project_id: None,
                 version: None,
+                category: String::new(),
                 tags: Vec::new(),
                 body_text: "Demo body text.".to_string(),
             })
@@ -1205,6 +1338,7 @@ mod tests {
                     description: format!("{name} skill"),
                     project_id,
                     version: None,
+                    category: String::new(),
                     tags: Vec::new(),
                     body_text: String::new(),
                 })
@@ -1516,6 +1650,7 @@ mod tests {
                     description: String::new(),
                     project_id: Some(pid),
                     version: None,
+                    category: String::new(),
                     tags: Vec::new(),
                     body_text: String::new(),
                 })
@@ -1614,6 +1749,7 @@ mod tests {
                     description: String::new(),
                     project_id: None,
                     version: None,
+                    category: String::new(),
                     tags: Vec::new(),
                     body_text: String::new(),
                 })
@@ -1828,6 +1964,7 @@ mod tests {
                 description: "A.".to_string(),
                 project_id: Some(project.id),
                 version: None,
+                category: String::new(),
                 tags: Vec::new(),
                 body_text: String::new(),
             })
@@ -1992,5 +2129,66 @@ mod tests {
         assert!(source.packages().is_empty(), "nothing installed on failure");
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn store_settings_persist_appearance_window_lastpage_and_diagnostics() {
+        let store = Arc::new(sm_store::Store::open_in_memory().unwrap());
+        let mut source = StoreSettingsSource::new(store.clone(), true);
+
+        // Defaults before anything is stored.
+        assert_eq!(source.appearance(), "system");
+        assert_eq!(source.window_state(), (None, None, false));
+        assert_eq!(source.last_page(), None);
+
+        source.set_appearance("dark").unwrap();
+        assert_eq!(source.appearance(), "dark");
+        assert!(source.set_appearance("sepia").is_err());
+        assert_eq!(source.appearance(), "dark");
+
+        source.save_window_state(1440, 900, true).unwrap();
+        assert_eq!(source.window_state(), (Some(1440), Some(900), true));
+
+        source.save_last_page("settings").unwrap();
+        assert_eq!(source.last_page().as_deref(), Some("settings"));
+
+        // Diagnostics: schema from the real store, counts live.
+        source.add_project("diagproj", "/nonexistent-diag").unwrap();
+        let diag = source.diagnostics();
+        assert!(
+            diag.schema_version >= 1,
+            "schema was {}",
+            diag.schema_version
+        );
+        assert_eq!(diag.projects, 1);
+        assert_eq!(diag.skills, 0);
+        assert!(diag.portal_available);
+        assert!(
+            diag.db_path.ends_with("skill-manager/skill-manager.db"),
+            "db_path was: {}",
+            diag.db_path
+        );
+        let text = crate::settings_model::diagnostics_text(&diag);
+        assert!(text.contains("Schema version:"));
+        assert!(text.contains("Projects: 1"));
+
+        // Update check mapping: pure partition over the core parser
+        // result (no network in tests); the trait method itself makes
+        // the real GitHub call.
+        let info = sm_core::app_update::ReleaseInfo {
+            tag: "v9.9.9".to_string(),
+            html_url: "https://example.invalid/release".to_string(),
+            body: None,
+        };
+        assert_eq!(
+            update_check_result("1.0.0", Ok(Some(info.clone()))),
+            Ok(Some("v9.9.9".to_string()))
+        );
+        assert_eq!(update_check_result("9.9.9", Ok(Some(info))), Ok(None));
+        assert_eq!(update_check_result("1.0.0", Ok(None)), Ok(None));
+        assert!(
+            update_check_result("1.0.0", Err(sm_core::app_update::AppUpdateError::Http(500)))
+                .is_err()
+        );
     }
 }

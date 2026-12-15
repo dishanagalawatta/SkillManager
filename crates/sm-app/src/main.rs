@@ -21,6 +21,17 @@ struct Cli {
     /// Allow write operations through the MCP server.
     #[arg(long, requires = "mcp")]
     mcp_allow_write: bool,
+    /// Open the GUI at a starting page/action (for global-shortcut
+    /// bindings, e.g. `skill-manager --activate snap`).
+    #[arg(
+        long,
+        value_name = "ACTION",
+        value_parser = clap::builder::PossibleValuesParser::new([
+            "library", "quickcopy", "quick-copy", "settings", "updates", "snap"
+        ]),
+        conflicts_with = "mcp"
+    )]
+    activate: Option<String>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -52,7 +63,7 @@ fn doctor() -> Result<()> {
 /// verified Wayland clipboard. Only compiled with `--features gui`
 /// (GTK headers exist only in the Ubuntu 24.04 build container).
 #[cfg(feature = "gui")]
-fn run_gui() -> Result<()> {
+fn run_gui(activate: Option<&str>) -> Result<()> {
     use std::sync::Arc;
 
     let store = Arc::new(Store::open(&data_db_path()?)?);
@@ -94,7 +105,18 @@ fn run_gui() -> Result<()> {
             git,
             packages_root,
         )),
+        Box::new(sm_ui::store_source::StoreSettingsSource::new(
+            store.clone(),
+            portal_available,
+        )),
         snap,
+        match activate {
+            Some("quickcopy" | "quick-copy") => sm_ui::InitialAction::QuickCopy,
+            Some("settings") => sm_ui::InitialAction::Settings,
+            Some("updates") => sm_ui::InitialAction::Updates,
+            Some("snap") => sm_ui::InitialAction::Snap,
+            _ => sm_ui::InitialAction::Library,
+        },
         clipboard,
     );
     Ok(())
@@ -120,7 +142,7 @@ fn main() -> Result<()> {
         None => {
             #[cfg(feature = "gui")]
             {
-                run_gui()
+                run_gui(cli.activate.as_deref())
             }
             #[cfg(not(feature = "gui"))]
             {

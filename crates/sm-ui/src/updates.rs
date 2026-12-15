@@ -19,15 +19,22 @@ use gtk4::prelude::*;
 use relm4::prelude::*;
 use sm_domain::CatalogPackage;
 
-/// Just enough for the version line: the running app's version string.
+/// Just enough for the version line + release check.
 pub trait UpdatesSource {
     fn app_version(&self) -> String;
+
+    /// Check for a newer release: `Ok(Some(tag))` = update available,
+    /// `Ok(None)` = up to date, `Err` = check failed (verbatim).
+    fn check_for_update(&self) -> Result<Option<String>, String>;
 }
 
-/// Status text shown when "Check for Updates" is clicked. Pure
-/// helper so the copy is unit-testable and single-sourced.
-pub fn updates_status_text() -> &'static str {
-    "Update checks arrive with the packaging lane."
+/// Status-line text for a check result. Pure.
+pub fn update_check_status(result: &Result<Option<String>, String>) -> String {
+    match result {
+        Ok(Some(tag)) => format!("Update available: {tag}"),
+        Ok(None) => "You're up to date.".to_string(),
+        Err(error) => error.clone(),
+    }
 }
 
 /// One installed skill package row.
@@ -204,6 +211,7 @@ pub enum UpdatesOutput {
 pub struct Updates {
     version_text: String,
     status: String,
+    source: Box<dyn UpdatesSource>,
     packages: Box<dyn PackagesSource>,
     package_rows: Vec<PackageRow>,
     packages_list: gtk4::ListBox,
@@ -539,6 +547,7 @@ impl SimpleComponent for Updates {
         let model = Updates {
             version_text: format!("Version {}", init.source.app_version()),
             status: String::new(),
+            source: init.source,
             packages: init.packages,
             package_rows,
             packages_list: packages_box_widget.clone(),
@@ -559,7 +568,7 @@ impl SimpleComponent for Updates {
     fn update(&mut self, msg: Self::Input, sender: ComponentSender<Self>) {
         match msg {
             UpdatesMsg::CheckClicked => {
-                self.status = updates_status_text().to_string();
+                self.status = update_check_status(&self.source.check_for_update());
             }
             UpdatesMsg::InstallPackage(url) => {
                 match self.packages.install(&url, None) {
@@ -606,11 +615,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn updates_status_text_is_the_honest_placeholder() {
+    fn update_check_status_covers_all_outcomes() {
         assert_eq!(
-            updates_status_text(),
-            "Update checks arrive with the packaging lane."
+            update_check_status(&Ok(Some("v2.0.0".to_string()))),
+            "Update available: v2.0.0"
         );
+        assert_eq!(update_check_status(&Ok(None)), "You're up to date.");
+        assert_eq!(update_check_status(&Err("offline".to_string())), "offline");
     }
 
     #[test]

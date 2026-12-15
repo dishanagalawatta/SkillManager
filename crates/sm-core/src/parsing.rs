@@ -78,6 +78,8 @@ pub struct SkillFrontmatter {
     pub version: Option<String>,
     #[serde(default, deserialize_with = "de_tags")]
     pub tags: Vec<String>,
+    #[serde(default, deserialize_with = "de_flexible_string")]
+    pub category: String,
     /// The `type` key (Python: `type == "bundle"` marks a bundle skill).
     #[serde(rename = "type", default, deserialize_with = "de_opt_flexible_string")]
     pub skill_type: Option<String>,
@@ -219,6 +221,7 @@ pub fn skill_meta_from_parsed(
         project_id: None,
         version: parsed.frontmatter.version.clone(),
         tags: parsed.frontmatter.tags.clone(),
+        category: parsed.frontmatter.category.trim().to_string(),
     })
 }
 

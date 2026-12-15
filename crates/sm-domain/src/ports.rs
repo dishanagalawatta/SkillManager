@@ -37,6 +37,7 @@ pub struct SkillUpsert {
     pub project_id: Option<ProjectId>,
     pub version: Option<String>,
     pub tags: Vec<String>,
+    pub category: String,
     pub body_text: String,
 }
 

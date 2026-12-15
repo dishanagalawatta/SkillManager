@@ -39,7 +39,8 @@ use sm_core::formats::{ClientKind, format_reference};
 use sm_domain::ClipboardPort;
 
 use crate::library_model::{
-    LibraryRow, LibrarySource, SnapSource, filter_rows, secondary_text, write_snap,
+    HEADER_ID_PREFIX, LibraryFilterState, LibraryRow, LibrarySource, SnapSource,
+    apply_library_filters, grouped_rows, secondary_text, sort_mode_from_index, write_snap,
 };
 
 /// Initialisation payload: the data source the view reads through,
@@ -72,6 +73,20 @@ pub enum LibraryMsg {
     GoToSettingsClicked,
     /// Collections dropdown changed (`None` = all collections).
     CollectionSelected(Option<String>),
+    /// "Starred only" filter toggle flipped.
+    StarredOnlyToggled(bool),
+    /// "Show archived" filter toggle flipped.
+    ArchivedToggled(bool),
+    /// Project filter dropdown changed (`None` = all projects).
+    ProjectFilterSelected(Option<String>),
+    /// Sort dropdown changed (index into Name/Path/Project).
+    SortSelected(u32),
+    /// "Group by category" toggle flipped.
+    GroupByToggled(bool),
+    /// Grab keyboard focus for the search entry (Ctrl+F).
+    FocusSearch,
+    /// Clear the search entry + query (global Esc fallback).
+    ClearSearch,
     /// Header "Snap" button clicked — opens the snap dialog.
     OpenSnapDialog,
 }
@@ -200,21 +215,126 @@ pub fn inspector_visible(selected_id: Option<&str>) -> bool {
     selected_id.is_some()
 }
 
-/// Pure selection restoration for a rebuilt filtered subset: keep the
+/// What a display-list row represents (factory bind decision:
+/// header rows hide tile/star/detail; skill rows show them).
+/// Pure — unit-tested.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DisplayRowKind {
+    Header,
+    Skill,
+}
+
+pub fn row_kind(id: &str) -> DisplayRowKind {
+    if id.starts_with(HEADER_ID_PREFIX) {
+        DisplayRowKind::Header
+    } else {
+        DisplayRowKind::Skill
+    }
+}
+
+/// Pure selection restoration for a rebuilt display list: keep the
 /// previously selected row when it is still visible, else fall back
-/// to the first visible row, else `None`. Returns the position within
-/// `filtered`. Shared by search rebuilds and `Refresh`.
-pub fn restored_position(
-    rows: &[LibraryRow],
-    filtered: &[usize],
-    selected_id: Option<&str>,
-) -> Option<usize> {
+/// to the first visible *skill* row (category headers are never
+/// selectable), else `None`. Returns the position within `display`.
+/// Shared by search/filter rebuilds and `Refresh`.
+pub fn restored_position(display: &[LibraryRow], selected_id: Option<&str>) -> Option<usize> {
     if let Some(id) = selected_id
-        && let Some(position) = filtered.iter().position(|&i| rows[i].id == id)
+        && !id.starts_with(HEADER_ID_PREFIX)
+        && let Some(position) = display.iter().position(|r| r.id == id)
     {
         return Some(position);
     }
-    if filtered.is_empty() { None } else { Some(0) }
+    display
+        .iter()
+        .position(|r| !r.id.starts_with(HEADER_ID_PREFIX))
+}
+
+/// Escape `&`, `<`, `>` for Pango markup. Pure.
+fn escape_markup(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// Inline markdown-lite for one non-code segment: `**bold**` ->
+/// `<b>…</b>`. Input must already be markup-escaped.
+fn inline_markup(escaped: &str) -> String {
+    let mut out = String::with_capacity(escaped.len());
+    let mut rest = escaped;
+    while let Some(start) = rest.find("**") {
+        out.push_str(&rest[..start]);
+        match rest[start + 2..].find("**") {
+            Some(end) => {
+                out.push_str("<b>");
+                out.push_str(&rest[start + 2..start + 2 + end]);
+                out.push_str("</b>");
+                rest = &rest[start + 2 + end + 2..];
+            }
+            None => {
+                out.push_str(&rest[start..]);
+                rest = "";
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Inline processing for one source line (already split by the
+/// caller for code spans): backtick spans become `<tt>…</tt>` with
+/// their content escaped but otherwise untouched; the rest gets
+/// escaping + `**bold**`.
+fn line_to_markup(line: &str) -> String {
+    let mut out = String::new();
+    for (index, segment) in line.split('`').enumerate() {
+        if index % 2 == 1 {
+            out.push_str("<tt>");
+            out.push_str(&escape_markup(segment));
+            out.push_str("</tt>");
+        } else {
+            out.push_str(&inline_markup(&escape_markup(segment)));
+        }
+    }
+    out
+}
+
+/// Markdown-lite -> Pango markup for the inspector Contents label:
+/// `#`/`##`/`###` headings become scaled bold lines, fenced code
+/// blocks (```) render as literal `<tt>` lines with no markup
+/// interpretation, `- ` bullets become `• `, `**bold**` and
+/// `` `code` `` inline. All other text is markup-escaped first, so
+/// raw HTML in skill files stays literal. Pure.
+pub fn markdown_to_markup(text: &str) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    let mut in_fence = false;
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            lines.push(format!("<tt>{}</tt>", escape_markup(line)));
+            continue;
+        }
+        if let Some(heading) = line.strip_prefix("### ") {
+            lines.push(format!("<b>{}</b>", line_to_markup(heading)));
+        } else if let Some(heading) = line.strip_prefix("## ") {
+            lines.push(format!(
+                "<span size='large'><b>{}</b></span>",
+                line_to_markup(heading)
+            ));
+        } else if let Some(heading) = line.strip_prefix("# ") {
+            lines.push(format!(
+                "<span size='x-large'><b>{}</b></span>",
+                line_to_markup(heading)
+            ));
+        } else if let Some(item) = line.strip_prefix("- ") {
+            lines.push(format!("• {}", line_to_markup(item)));
+        } else {
+            lines.push(line_to_markup(line));
+        }
+    }
+    lines.join("\n")
 }
 
 pub struct Library {
@@ -227,8 +347,10 @@ pub struct Library {
     /// always render the latest starred/archived state.
     rows: Rc<RefCell<Vec<LibraryRow>>>,
     query: String,
-    /// Indices into `rows` currently shown; the ListStore mirrors these.
-    filtered: Vec<usize>,
+    /// Display rows currently shown (post-filter, incl. synthetic
+    /// category headers when grouping); the ListStore mirrors these ids.
+    filtered_rows: Vec<LibraryRow>,
+    filter: LibraryFilterState,
     selected_id: Option<String>,
     /// Filtered subset only (`StringObject` per row id) — see module docs.
     store: gtk4::gio::ListStore,
@@ -247,6 +369,8 @@ pub struct Library {
     /// Preview body for the selected skill (fetched on selection
     /// change only — see `sync_inspector`).
     inspector_body: String,
+    /// Pango-markup rendering of `inspector_body` (markdown-lite).
+    inspector_markup: String,
     copy_status: String,
     /// Icon+label toggles built imperatively (bindings have no
     /// always-show-image on ToggleButton); synced in `sync_inspector`.
@@ -277,7 +401,16 @@ impl Library {
     /// from the live row/filter counts so the label text and visibility
     /// both track search edits and inventory changes via `#[watch]`.
     fn empty_state(&self) -> Option<&'static str> {
-        empty_state_text(self.rows.borrow().len(), self.filtered.len())
+        empty_state_text(self.rows.borrow().len(), self.visible_skill_count())
+    }
+
+    /// Number of real skill rows in the current display list
+    /// (category headers excluded) — the "filtered" count.
+    fn visible_skill_count(&self) -> usize {
+        self.filtered_rows
+            .iter()
+            .filter(|r| !r.id.starts_with(HEADER_ID_PREFIX))
+            .count()
     }
 
     /// True when the inventory itself is empty (big empty state with
@@ -289,7 +422,7 @@ impl Library {
     /// True when the inventory is non-empty but the filter matches
     /// nothing (small text-only line under the list).
     fn show_no_match(&self) -> bool {
-        !self.rows.borrow().is_empty() && self.filtered.is_empty()
+        !self.rows.borrow().is_empty() && self.visible_skill_count() == 0
     }
 
     /// Inspector card visibility (see [`inspector_visible`]).
@@ -343,6 +476,7 @@ impl Library {
         // truth on EVERY sync (init construction, selection change,
         // search rebuild, Refresh) via `fetch_inspector_body`.
         self.inspector_body = fetch_inspector_body(&*self.source, self.selected_id.as_deref());
+        self.inspector_markup = markdown_to_markup(&self.inspector_body);
     }
 
     fn refresh_rows(&mut self) {
@@ -356,25 +490,28 @@ impl Library {
     /// whenever it still points inside the new subset (no transient
     /// INVALID selection, no inspector flicker).
     fn rebuild_store(&mut self) {
-        let old_len = self.filtered.len() as u32;
-        self.filtered = filter_rows(&self.rows.borrow(), &self.query);
-        let items: Vec<gtk4::StringObject> = {
+        let old_len = self.store.n_items();
+        let display = {
             let rows = self.rows.borrow();
-            self.filtered
-                .iter()
-                .map(|&i| gtk4::StringObject::new(&rows[i].id))
-                .collect()
+            let filtered = apply_library_filters(&rows, &self.query, &self.filter);
+            if self.filter.group_by_category {
+                grouped_rows(&filtered)
+            } else {
+                filtered
+            }
         };
+        let items: Vec<gtk4::StringObject> = display
+            .iter()
+            .map(|row| gtk4::StringObject::new(&row.id))
+            .collect();
         self.store.splice(0, old_len, &items);
 
-        let desired = {
-            let rows = self.rows.borrow();
-            restored_position(&rows, &self.filtered, self.selected_id.as_deref())
-        };
+        let desired = restored_position(&display, self.selected_id.as_deref());
+        self.filtered_rows = display;
 
         match desired {
             Some(pos) => {
-                let id = self.rows.borrow()[self.filtered[pos]].id.clone();
+                let id = self.filtered_rows[pos].id.clone();
                 self.selected_id = Some(id);
                 if self.selection.selected() != pos as u32 {
                     self.selection.set_selected(pos as u32);
@@ -389,10 +526,7 @@ impl Library {
     /// Re-bind one visible row in place (star/archived changed) without
     /// disturbing the selection.
     fn refresh_visible_row(&self, id: &str) {
-        let visible = self
-            .filtered
-            .iter()
-            .position(|&i| self.rows.borrow()[i].id == id);
+        let visible = self.filtered_rows.iter().position(|r| r.id == id);
         if let Some(pos) = visible {
             let item = gtk4::StringObject::new(id);
             self.store.splice(pos as u32, 1, &[item]);
@@ -691,14 +825,11 @@ fn labelled_toggle(
 /// this path against the 24.04 headers.
 fn build_list_view(
     rows: Rc<RefCell<Vec<LibraryRow>>>,
-    filtered: &[usize],
+    display: &[LibraryRow],
 ) -> (gtk4::ListView, gtk4::SingleSelection, gtk4::gio::ListStore) {
     let store = gtk4::gio::ListStore::new::<gtk4::StringObject>();
-    {
-        let rows = rows.borrow();
-        for &i in filtered {
-            store.append(&gtk4::StringObject::new(&rows[i].id));
-        }
+    for row in display {
+        store.append(&gtk4::StringObject::new(&row.id));
     }
 
     let factory = gtk4::SignalListItemFactory::new();
@@ -809,9 +940,42 @@ fn build_list_view(
             return;
         };
 
+        // Category header rows (grouping mode): dim caption, no
+        // tile/star/detail. Factory widgets are RECYCLED between
+        // binds, so every branch resets visibility/classes both ways
+        // (header hides the whole tile box — hiding only its icon
+        // left an empty pale tile square on headers).
+        if let DisplayRowKind::Header = row_kind(&id) {
+            let header_name = id.strip_prefix(HEADER_ID_PREFIX).unwrap_or("");
+            name_label.set_text(header_name);
+            detail_label.set_text("");
+            star.set_visible(false);
+            tile.set_visible(false);
+            if let Some(tile_icon) = tile
+                .first_child()
+                .and_then(|child| child.downcast::<gtk4::Image>().ok())
+            {
+                tile_icon.set_visible(false);
+            }
+            name_label.add_css_class("sm-metadata-label");
+            row_box.add_css_class("sm-group-header");
+            row_box.remove_css_class("sm-row-selected");
+            row_box.remove_css_class("sm-archived");
+            return;
+        }
+
         let Some(row) = rows.borrow().iter().find(|r| r.id == id).cloned() else {
             return;
         };
+        tile.set_visible(true);
+        if let Some(tile_icon) = tile
+            .first_child()
+            .and_then(|child| child.downcast::<gtk4::Image>().ok())
+        {
+            tile_icon.set_visible(true);
+        }
+        name_label.remove_css_class("sm-metadata-label");
+        row_box.remove_css_class("sm-group-header");
         name_label.set_text(&row.name);
         detail_label.set_text(&secondary_text(&row));
         star.set_visible(row.starred);
@@ -893,6 +1057,22 @@ impl SimpleComponent for Library {
 
                 #[local_ref]
                 collections_dropdown -> gtk::DropDown {},
+            },
+
+            gtk::Box {
+                set_orientation: gtk::Orientation::Horizontal,
+                set_spacing: 8,
+
+                #[local_ref]
+                starred_toggle -> gtk::ToggleButton {},
+                #[local_ref]
+                archived_toggle -> gtk::ToggleButton {},
+                #[local_ref]
+                project_filter_dropdown -> gtk::DropDown {},
+                #[local_ref]
+                sort_dropdown -> gtk::DropDown {},
+                #[local_ref]
+                group_toggle -> gtk::ToggleButton {},
             },
 
             gtk::Box {
@@ -1101,7 +1281,7 @@ impl SimpleComponent for Library {
                                 set_propagate_natural_height: true,
                                 gtk::Label {
                                     #[watch]
-                                    set_label: &model.inspector_body,
+                                    set_markup: &model.inspector_markup,
                                     set_xalign: 0.0,
                                     set_wrap: true,
                                     set_justify: gtk::Justification::Left,
@@ -1148,8 +1328,9 @@ impl SimpleComponent for Library {
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
         let initial_rows = init.source.rows();
-        let filtered = filter_rows(&initial_rows, "");
-        let selected_id = filtered.first().map(|&i| initial_rows[i].id.clone());
+        let initial_filter = LibraryFilterState::default();
+        let filtered_rows = apply_library_filters(&initial_rows, "", &initial_filter);
+        let selected_id = filtered_rows.first().map(|r| r.id.clone());
         let snapshot = snapshot_for(
             selected_id
                 .as_deref()
@@ -1157,7 +1338,7 @@ impl SimpleComponent for Library {
         );
 
         let rows = Rc::new(RefCell::new(initial_rows));
-        let (list_view, selection, store) = build_list_view(rows.clone(), &filtered);
+        let (list_view, selection, store) = build_list_view(rows.clone(), &filtered_rows);
 
         // Collections filter dropdown: index 0 = "All collections".
         let collections = init.source.collections();
@@ -1186,6 +1367,95 @@ impl SimpleComponent for Library {
             dropdown
         };
 
+        // Filter controls row widgets (imperative, like the toggles).
+        let starred_toggle_widget = {
+            let button = gtk4::ToggleButton::new();
+            let content = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+            let image = gtk4::Image::from_icon_name("starred-symbolic");
+            image.set_valign(gtk4::Align::Center);
+            image.set_accessible_role(gtk4::AccessibleRole::Presentation);
+            content.append(&image);
+            content.append(&gtk4::Label::new(Some("Starred")));
+            button.set_child(Some(&content));
+            button.set_accessible_role(gtk4::AccessibleRole::Checkbox);
+            button.update_property(&[gtk4::accessible::Property::Label("Starred only")]);
+            button.set_tooltip_text(Some("Show starred skills only"));
+            let toggle_sender = sender.input_sender().clone();
+            button.connect_toggled(move |btn| {
+                toggle_sender.emit(LibraryMsg::StarredOnlyToggled(btn.is_active()));
+            });
+            button
+        };
+        let archived_toggle_widget = {
+            let button = gtk4::ToggleButton::new();
+            let content = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+            let image = gtk4::Image::from_icon_name("folder-symbolic");
+            image.set_valign(gtk4::Align::Center);
+            image.set_accessible_role(gtk4::AccessibleRole::Presentation);
+            content.append(&image);
+            content.append(&gtk4::Label::new(Some("Archived")));
+            button.set_child(Some(&content));
+            button.set_accessible_role(gtk4::AccessibleRole::Checkbox);
+            button.update_property(&[gtk4::accessible::Property::Label("Show archived")]);
+            button.set_tooltip_text(Some("Show archived skills"));
+            let toggle_sender = sender.input_sender().clone();
+            button.connect_toggled(move |btn| {
+                toggle_sender.emit(LibraryMsg::ArchivedToggled(btn.is_active()));
+            });
+            button
+        };
+        let project_filter_dropdown_widget = {
+            let options = init.source.project_options();
+            let mut labels = vec!["All projects".to_string()];
+            labels.extend(options.iter().map(|(_, name, _)| name.clone()));
+            let label_refs: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
+            let string_list = gtk4::StringList::new(&label_refs);
+            let dropdown = gtk4::DropDown::builder()
+                .model(&string_list)
+                .selected(0)
+                .build();
+            let dropdown_options = options.clone();
+            let dropdown_sender = sender.input_sender().clone();
+            dropdown.connect_notify(Some("selected"), move |dropdown, _param| {
+                let index = dropdown.selected() as usize;
+                let selected = if index == 0 {
+                    None
+                } else {
+                    dropdown_options.get(index - 1).map(|(id, _, _)| id.clone())
+                };
+                dropdown_sender.emit(LibraryMsg::ProjectFilterSelected(selected));
+            });
+            dropdown.update_property(&[gtk4::accessible::Property::Label("Project filter")]);
+            dropdown.set_tooltip_text(Some("Filter by project"));
+            dropdown
+        };
+        let sort_dropdown_widget = {
+            let string_list = gtk4::StringList::new(&["Name", "Path", "Project"]);
+            let dropdown = gtk4::DropDown::builder()
+                .model(&string_list)
+                .selected(0)
+                .build();
+            let dropdown_sender = sender.input_sender().clone();
+            dropdown.connect_notify(Some("selected"), move |dropdown, _param| {
+                dropdown_sender.emit(LibraryMsg::SortSelected(dropdown.selected()));
+            });
+            dropdown.update_property(&[gtk4::accessible::Property::Label("Sort by")]);
+            dropdown.set_tooltip_text(Some("Sort skills by"));
+            dropdown
+        };
+        let group_toggle_widget = {
+            let button = gtk4::ToggleButton::new();
+            button.set_label("Group by category");
+            button.set_accessible_role(gtk4::AccessibleRole::Checkbox);
+            button.update_property(&[gtk4::accessible::Property::Label("Group by category")]);
+            button.set_tooltip_text(Some("Group skills under category headings"));
+            let toggle_sender = sender.input_sender().clone();
+            button.connect_toggled(move |btn| {
+                toggle_sender.emit(LibraryMsg::GroupByToggled(btn.is_active()));
+            });
+            button
+        };
+
         let (star_toggle_widget, star_text_widget) = labelled_toggle(
             "starred-symbolic",
             &snapshot.star_label,
@@ -1209,6 +1479,7 @@ impl SimpleComponent for Library {
         // never reaches the widget — no update() runs to refresh the
         // #[watch] when the auto-selected first row emits nothing.
         let initial_inspector_body = fetch_inspector_body(&*init.source, selected_id.as_deref());
+        let initial_inspector_markup = markdown_to_markup(&initial_inspector_body);
 
         let mut model = Library {
             source: init.source,
@@ -1218,7 +1489,8 @@ impl SimpleComponent for Library {
             search_entry: gtk4::SearchEntry::new(),
             rows,
             query: String::new(),
-            filtered,
+            filtered_rows,
+            filter: initial_filter,
             selected_id,
             store,
             selection,
@@ -1236,6 +1508,7 @@ impl SimpleComponent for Library {
             // on `init` above): the watched Contents label is born
             // with the real preview, not the placeholder.
             inspector_body: initial_inspector_body,
+            inspector_markup: initial_inspector_markup,
             copy_status: String::new(),
             star_toggle: star_toggle_widget.clone(),
             archive_toggle: archive_toggle_widget.clone(),
@@ -1290,6 +1563,11 @@ impl SimpleComponent for Library {
         let star_toggle = &star_toggle_widget;
         let archive_toggle = &archive_toggle_widget;
         let collections_dropdown = &collections_dropdown_widget;
+        let starred_toggle = &starred_toggle_widget;
+        let archived_toggle = &archived_toggle_widget;
+        let project_filter_dropdown = &project_filter_dropdown_widget;
+        let sort_dropdown = &sort_dropdown_widget;
+        let group_toggle = &group_toggle_widget;
         let widgets = view_output!();
         model.search_entry = widgets.search_entry.clone();
 
@@ -1323,6 +1601,14 @@ impl SimpleComponent for Library {
                 self.sync_inspector(true);
             }
             LibraryMsg::SelectRow(id) => {
+                // Category headers are never selectable: ignore the
+                // selection event entirely (inspector untouched).
+                if id
+                    .as_deref()
+                    .is_some_and(|i| i.starts_with(HEADER_ID_PREFIX))
+                {
+                    return;
+                }
                 self.selected_id = id.filter(|id| self.row_by_id(id).is_some());
                 self.copy_status.clear();
                 self.sync_inspector(true);
@@ -1342,6 +1628,46 @@ impl SimpleComponent for Library {
                 self.source.set_collection_filter(collection_id);
                 self.copy_status.clear();
                 self.refresh_rows();
+                self.rebuild_store();
+                self.sync_inspector(true);
+            }
+            LibraryMsg::StarredOnlyToggled(enabled) => {
+                self.filter.starred_only = enabled;
+                self.copy_status.clear();
+                self.rebuild_store();
+                self.sync_inspector(true);
+            }
+            LibraryMsg::ArchivedToggled(enabled) => {
+                self.filter.show_archived = enabled;
+                self.copy_status.clear();
+                self.rebuild_store();
+                self.sync_inspector(true);
+            }
+            LibraryMsg::ProjectFilterSelected(project_id) => {
+                self.filter.project_filter = project_id;
+                self.copy_status.clear();
+                self.rebuild_store();
+                self.sync_inspector(true);
+            }
+            LibraryMsg::SortSelected(index) => {
+                self.filter.sort_mode = sort_mode_from_index(index);
+                self.copy_status.clear();
+                self.rebuild_store();
+                self.sync_inspector(true);
+            }
+            LibraryMsg::GroupByToggled(enabled) => {
+                self.filter.group_by_category = enabled;
+                self.copy_status.clear();
+                self.rebuild_store();
+                self.sync_inspector(true);
+            }
+            LibraryMsg::FocusSearch => {
+                self.search_entry.grab_focus();
+            }
+            LibraryMsg::ClearSearch => {
+                self.search_entry.set_text("");
+                self.query.clear();
+                self.copy_status.clear();
                 self.rebuild_store();
                 self.sync_inspector(true);
             }
@@ -1374,6 +1700,8 @@ mod tests {
             Some("dotfiles"),
             Some("1.2.0"),
             vec!["pdf", "docs"],
+            "Documents",
+            Some("demo-dotfiles"),
         )
     }
 
@@ -1407,6 +1735,8 @@ mod tests {
             None,
             None,
             vec![],
+            "",
+            None,
         );
         let snap = snapshot_for(Some(&bare));
         assert_eq!(snap.project, "—");
@@ -1526,44 +1856,106 @@ mod tests {
         assert!(!inspector_visible(None));
     }
 
-    #[test]
-    fn restored_position_keeps_visible_selection() {
-        let rows = vec![
-            LibraryRow::new("a", "A", "", "/a", false, false, None, None, vec![]),
-            LibraryRow::new("b", "B", "", "/b", false, false, None, None, vec![]),
-            LibraryRow::new("c", "C", "", "/c", false, false, None, None, vec![]),
-        ];
-        // "c" still visible (filtered subset [0, 2]) -> its position.
-        assert_eq!(restored_position(&rows, &[0, 2], Some("c")), Some(1));
-        assert_eq!(restored_position(&rows, &[0, 2], Some("a")), Some(0));
+    fn skill(id: &str) -> LibraryRow {
+        LibraryRow::new(id, id, "", "/x", false, false, None, None, vec![], "", None)
+    }
+
+    fn header(category: &str) -> LibraryRow {
+        LibraryRow {
+            id: format!("{HEADER_ID_PREFIX}{category}"),
+            name: category.to_string(),
+            description: String::new(),
+            path: String::new(),
+            starred: false,
+            archived: false,
+            project_name: None,
+            version: None,
+            tags: Vec::new(),
+            category: category.to_string(),
+            project_id: None,
+        }
     }
 
     #[test]
-    fn restored_position_falls_back_to_first_visible() {
-        let rows = vec![
-            LibraryRow::new("a", "A", "", "/a", false, false, None, None, vec![]),
-            LibraryRow::new("b", "B", "", "/b", false, false, None, None, vec![]),
-        ];
-        // Selected row filtered out (or never selected) -> first visible.
-        assert_eq!(restored_position(&rows, &[1], Some("a")), Some(0));
-        assert_eq!(restored_position(&rows, &[1], None), Some(0));
+    fn row_kind_classifies_headers_and_skills() {
+        assert_eq!(row_kind("__header__:Data"), DisplayRowKind::Header);
+        assert_eq!(row_kind("__header__:"), DisplayRowKind::Header);
+        assert_eq!(row_kind("alpha-skill"), DisplayRowKind::Skill);
+        assert_eq!(row_kind(""), DisplayRowKind::Skill);
+        // Prefix only counts at the start (factory bind contract).
+        assert_eq!(row_kind("x__header__:Data"), DisplayRowKind::Skill);
+    }
+
+    #[test]
+    fn restored_position_keeps_visible_selection() {
+        let display = vec![skill("a"), skill("c")];
+        assert_eq!(restored_position(&display, Some("c")), Some(1));
+        assert_eq!(restored_position(&display, Some("a")), Some(0));
+    }
+
+    #[test]
+    fn restored_position_falls_back_to_first_visible_skill_skipping_headers() {
+        let display = vec![header("Data"), skill("b"), header("Eng"), skill("c")];
+        // Selected row filtered out (or never selected) -> first skill.
+        assert_eq!(restored_position(&display, Some("a")), Some(1));
+        assert_eq!(restored_position(&display, None), Some(1));
+        // A header id is never a valid restored selection.
+        assert_eq!(
+            restored_position(&display, Some("__header__:Data")),
+            Some(1)
+        );
     }
 
     #[test]
     fn restored_position_none_when_nothing_visible() {
-        let rows = vec![LibraryRow::new(
-            "a",
-            "A",
-            "",
-            "/a",
-            false,
-            false,
-            None,
-            None,
-            vec![],
-        )];
-        assert_eq!(restored_position(&rows, &[], Some("a")), None);
-        assert_eq!(restored_position(&rows, &[], None), None);
-        assert_eq!(restored_position(&[], &[], None), None);
+        let display = vec![skill("a")];
+        assert_eq!(restored_position(&[], Some("a")), None);
+        assert_eq!(restored_position(&[header("Data")], Some("a")), None);
+        assert_eq!(restored_position(&display, None), Some(0));
+    }
+
+    #[test]
+    fn markdown_to_markup_headings_bold_code_bullets() {
+        let input =
+            "# Title\n## Sub\n### Minor\nSome **bold** and `code` here.\n- first\n- second\n";
+        let out = markdown_to_markup(input);
+        assert!(
+            out.contains("<span size='x-large'><b>Title</b></span>"),
+            "{out}"
+        );
+        assert!(
+            out.contains("<span size='large'><b>Sub</b></span>"),
+            "{out}"
+        );
+        assert!(out.contains("<b>Minor</b>"), "{out}");
+        assert!(
+            out.contains("Some <b>bold</b> and <tt>code</tt> here."),
+            "{out}"
+        );
+        assert!(out.contains("• first"), "{out}");
+        assert!(out.contains("• second"), "{out}");
+    }
+
+    #[test]
+    fn markdown_to_markup_fences_pass_through_untouched() {
+        // Markup-looking content inside fences stays literal (escaped).
+        let input = "```\n**not bold** <b>x</b> `y`\n```\nafter **bold**\n";
+        let out = markdown_to_markup(input);
+        assert!(
+            out.contains("<tt>**not bold** &lt;b&gt;x&lt;/b&gt; `y`</tt>"),
+            "{out}"
+        );
+        assert!(out.contains("after <b>bold</b>"), "{out}");
+        assert!(
+            !out.contains("not bold</b>"),
+            "fence content must not bold: {out}"
+        );
+    }
+
+    #[test]
+    fn markdown_to_markup_escapes_html() {
+        let out = markdown_to_markup("<script>alert(1)</script> & done\n");
+        assert_eq!(out, "&lt;script&gt;alert(1)&lt;/script&gt; &amp; done");
+        assert!(!out.contains("<script>"));
     }
 }
