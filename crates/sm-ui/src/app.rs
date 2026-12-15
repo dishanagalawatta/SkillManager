@@ -89,6 +89,8 @@ impl Page {
 #[derive(Debug)]
 pub enum AppMsg {
     SelectPage(Page),
+    /// Show a transient toast (forwarded component feedback).
+    ShowToast(String),
 }
 
 /// Root init payload: the page data sources plus the clipboard,
@@ -124,6 +126,8 @@ pub struct App {
     /// Sidebar buttons by page, synced (active + accent class) on
     /// every page change, including output-driven switches.
     nav_buttons: Vec<(Page, gtk4::ToggleButton)>,
+    /// Toast overlay wrapping the stack (real handle assigned in init).
+    toast_overlay: adw::ToastOverlay,
 }
 
 /// Sidebar brand header: app icon tile + name + version caption.
@@ -160,6 +164,7 @@ fn brand_block() -> gtk4::Box {
 /// the accessible name (also set explicitly); the icon is decorative.
 fn nav_button(
     icon_name: &str,
+    tint_class: &str,
     page: Page,
     active: bool,
     sender: &relm4::Sender<AppMsg>,
@@ -168,6 +173,7 @@ fn nav_button(
     let button = gtk4::ToggleButton::new();
     let content = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
     let image = gtk4::Image::from_icon_name(icon_name);
+    image.add_css_class(tint_class);
     image.set_valign(gtk4::Align::Center);
     image.set_accessible_role(gtk4::AccessibleRole::Presentation);
     let text = gtk4::Label::new(Some(label));
@@ -202,9 +208,12 @@ impl SimpleComponent for App {
         #[root]
         adw::ApplicationWindow {
             set_title: Some("SkillManager"),
-            set_default_size: (1120, 720),
+            set_default_size: (1200, 760),
 
             adw::NavigationSplitView {
+                set_sidebar_width_fraction: 0.2,
+                set_min_sidebar_width: 180.0,
+                set_max_sidebar_width: 300.0,
                 #[wrap(Some)]
                 set_sidebar = &adw::NavigationPage {
                     // Title kept (split-view naming + no
@@ -253,7 +262,7 @@ impl SimpleComponent for App {
                                 set_title: "SkillManager",
                             },
                         },
-                        set_content: Some(&stack),
+                        set_content: Some(&toast_overlay),
                     },
                 },
             },
@@ -264,8 +273,17 @@ impl SimpleComponent for App {
         // which warned "Child name … not found". The visible child is
         // named imperatively in `init` (after registration) and on
         // every `SelectPage` in `update` via the model's stack handle.
+        // AdwViewStack page switches animate by default in
+        // libadwaita 1.5 (built-in crossfade). The
+        // enable-transitions/transition-duration setters (and the
+        // Squeezer transition-type enum) only exist from 1.7, so
+        // there is nothing to configure at the 24.04 floor.
         stack = adw::ViewStack {
             set_focusable: true,
+        },
+
+        toast_overlay = adw::ToastOverlay {
+            set_child: Some(&stack),
         },
 
         // --- Library page: real component (lane 04b), root widget
@@ -309,6 +327,7 @@ impl SimpleComponent for App {
             })
             .forward(sender.input_sender(), |output| match output {
                 crate::library::LibraryOutput::GoToSettings => AppMsg::SelectPage(Page::Settings),
+                crate::library::LibraryOutput::Toast(text) => AppMsg::ShowToast(text),
             });
 
         let quick_copy = crate::quick_copy::QuickCopy::builder()
@@ -316,7 +335,9 @@ impl SimpleComponent for App {
                 source: init.quick_source,
                 commands: init.commands_source,
             })
-            .detach();
+            .forward(sender.input_sender(), |output| match output {
+                crate::quick_copy::QuickCopyOutput::Toast(text) => AppMsg::ShowToast(text),
+            });
 
         let settings = crate::settings::Settings::builder()
             .launch(crate::settings::SettingsInit {
@@ -324,30 +345,46 @@ impl SimpleComponent for App {
                 tasks: init.tasks_source,
                 clipboard: Arc::clone(&init.clipboard),
             })
-            .detach();
+            .forward(sender.input_sender(), |output| match output {
+                crate::settings::SettingsOutput::Toast(text) => AppMsg::ShowToast(text),
+            });
 
         let updates = crate::updates::Updates::builder()
             .launch(crate::updates::UpdatesInit {
                 source: init.updates_source,
                 packages: init.packages_source,
             })
-            .detach();
+            .forward(sender.input_sender(), |output| match output {
+                crate::updates::UpdatesOutput::Toast(text) => AppMsg::ShowToast(text),
+            });
 
         // Sidebar brand + nav buttons (imperative icon+label rows).
         let brand_block_widget = brand_block();
         let nav_sender = sender.input_sender().clone();
-        let library_btn_widget =
-            nav_button("folder-open-symbolic", Page::Library, true, &nav_sender);
-        let quickcopy_btn_widget =
-            nav_button("edit-copy-symbolic", Page::QuickCopy, false, &nav_sender);
+        let library_btn_widget = nav_button(
+            "folder-open-symbolic",
+            "sm-nav-library",
+            Page::Library,
+            true,
+            &nav_sender,
+        );
+        let quickcopy_btn_widget = nav_button(
+            "edit-copy-symbolic",
+            "sm-nav-quickcopy",
+            Page::QuickCopy,
+            false,
+            &nav_sender,
+        );
         let settings_btn_widget = nav_button(
             "preferences-system-symbolic",
+            "sm-nav-settings",
             Page::Settings,
             false,
             &nav_sender,
         );
         let updates_btn_widget = nav_button(
             "software-update-available-symbolic",
+            "sm-nav-updates",
             Page::Updates,
             false,
             &nav_sender,
@@ -361,6 +398,7 @@ impl SimpleComponent for App {
             updates,
             // Replaced with the real stack widget after `view_output!`.
             stack: adw::ViewStack::new(),
+            toast_overlay: adw::ToastOverlay::new(),
             nav_buttons: Vec::new(),
         };
 
@@ -399,6 +437,7 @@ impl SimpleComponent for App {
         // visible child. This is what keeps startup warning-free:
         // the name provably exists when it is set.
         model.stack = widgets.stack.clone();
+        model.toast_overlay = widgets.toast_overlay.clone();
         model.stack.set_visible_child_name(model.page.name());
 
         // Radio-group the sidebar toggles so exactly one page is active
@@ -449,6 +488,11 @@ impl SimpleComponent for App {
                         .sender()
                         .emit(crate::library::LibraryMsg::Refresh);
                 }
+            }
+            AppMsg::ShowToast(text) => {
+                let toast = adw::Toast::new(&text);
+                toast.set_timeout(3);
+                self.toast_overlay.add_toast(toast);
             }
         }
     }

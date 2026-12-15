@@ -190,6 +190,12 @@ pub enum UpdatesMsg {
     RemovePackage(String),
 }
 
+/// Transient feedback forwarded to the shell's toast overlay.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdatesOutput {
+    Toast(String),
+}
+
 pub struct Updates {
     version_text: String,
     status: String,
@@ -390,7 +396,7 @@ fn fill_catalog(
 impl SimpleComponent for Updates {
     type Init = UpdatesInit;
     type Input = UpdatesMsg;
-    type Output = ();
+    type Output = UpdatesOutput;
 
     // Root is a scrolling box with the StatusPage as header block:
     // as a bare StatusPage root, tall content (packages list) was
@@ -407,7 +413,7 @@ impl SimpleComponent for Updates {
                 gtk::Box {
                     set_orientation: gtk::Orientation::Vertical,
                     set_spacing: 16,
-                    set_margin_all: 18,
+                    set_margin_all: 24,
 
                     adw::StatusPage {
                         set_icon_name: Some("software-update-available-symbolic"),
@@ -415,6 +421,7 @@ impl SimpleComponent for Updates {
                         #[watch]
                         set_description: Some(model.version_text.as_str()),
                         set_focusable: true,
+                        add_css_class: "sm-status-icon",
                     },
 
                     gtk::Button {
@@ -427,15 +434,21 @@ impl SimpleComponent for Updates {
                         },
                     },
 
-                    gtk::Label {
+                    gtk::Revealer {
+                        set_transition_type: gtk::RevealerTransitionType::SlideUp,
+                        set_transition_duration: 200,
                         #[watch]
-                        set_label: &model.status,
-                        #[watch]
-                        set_visible: !model.status.is_empty(),
-                        set_halign: gtk::Align::Center,
-                        set_wrap: true,
-                        set_selectable: true,
-                        add_css_class: "sm-page-subtitle",
+                        set_reveal_child: !model.status.is_empty(),
+
+                        #[wrap(Some)]
+                        set_child = &gtk::Label {
+                            #[watch]
+                            set_label: &model.status,
+                            set_halign: gtk::Align::Center,
+                            set_wrap: true,
+                            set_selectable: true,
+                            add_css_class: "sm-page-subtitle",
+                        },
                     },
 
                     gtk::Separator {},
@@ -543,14 +556,17 @@ impl SimpleComponent for Updates {
             UpdatesMsg::CheckClicked => {
                 self.status = updates_status_text().to_string();
             }
-            UpdatesMsg::InstallPackage(url) => match self.packages.install(&url, None) {
-                Ok(count) => {
-                    self.package_entry.set_text("");
-                    self.status = format!("Installed {count} skills.");
-                    self.refresh_packages(sender.input_sender());
+            UpdatesMsg::InstallPackage(url) => {
+                match self.packages.install(&url, None) {
+                    Ok(count) => {
+                        self.package_entry.set_text("");
+                        self.status = format!("Installed {count} skills.");
+                        self.refresh_packages(sender.input_sender());
+                    }
+                    Err(error) => self.status = error,
                 }
-                Err(error) => self.status = error,
-            },
+                let _ = sender.output(UpdatesOutput::Toast(self.status.clone()));
+            }
             UpdatesMsg::InstallCatalog(url, display_name) => {
                 match self.packages.install(&url, Some(&display_name)) {
                     Ok(count) => {
@@ -559,6 +575,7 @@ impl SimpleComponent for Updates {
                     }
                     Err(error) => self.status = error,
                 }
+                let _ = sender.output(UpdatesOutput::Toast(self.status.clone()));
             }
             UpdatesMsg::RemovePackage(id) => {
                 let name = self
@@ -573,6 +590,7 @@ impl SimpleComponent for Updates {
                     }
                     Err(error) => self.status = error,
                 }
+                let _ = sender.output(UpdatesOutput::Toast(self.status.clone()));
             }
         }
     }

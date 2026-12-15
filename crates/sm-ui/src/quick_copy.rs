@@ -21,8 +21,14 @@ use sm_core::formats::ClientKind;
 
 use crate::commands_model::{CommandRow, CommandsSource};
 use crate::quick_copy_model::{
-    QuickCopySource, QuickProjectRow, QuickSkillRow, copy_status_for, reference_for,
+    QuickCopySource, QuickProjectRow, QuickSkillRow, client_chip, copy_status_for, reference_for,
 };
+
+/// Transient feedback forwarded to the shell's toast overlay.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QuickCopyOutput {
+    Toast(String),
+}
 
 /// Initialisation payload: the data sources the view reads through.
 pub struct QuickCopyInit {
@@ -295,13 +301,13 @@ fn fill_skills_list(
 impl SimpleComponent for QuickCopy {
     type Init = QuickCopyInit;
     type Input = QuickCopyMsg;
-    type Output = ();
+    type Output = QuickCopyOutput;
 
     view! {
         gtk::Box {
             set_orientation: gtk::Orientation::Vertical,
             set_spacing: 12,
-            set_margin_all: 18,
+            set_margin_all: 24,
             set_focusable: true,
 
             gtk::Label {
@@ -420,15 +426,21 @@ impl SimpleComponent for QuickCopy {
                 },
             },
 
-            #[name(status_label)]
-            gtk::Label {
+            gtk::Revealer {
+                set_transition_type: gtk::RevealerTransitionType::SlideUp,
+                set_transition_duration: 200,
                 #[watch]
-                set_label: &model.status,
-                #[watch]
-                set_visible: !model.status.is_empty(),
-                set_xalign: 0.0,
-                set_selectable: true,
-                add_css_class: "sm-page-subtitle",
+                set_reveal_child: !model.status.is_empty(),
+
+                #[wrap(Some)]
+                set_child = &gtk::Label {
+                    #[watch]
+                    set_label: &model.status,
+                    set_xalign: 0.0,
+                    set_selectable: true,
+                    set_ellipsize: gtk::pango::EllipsizeMode::End,
+                    add_css_class: "sm-page-subtitle",
+                },
             },
         }
     }
@@ -594,7 +606,20 @@ impl SimpleComponent for QuickCopy {
         let mut pills: Vec<(ClientKind, gtk4::ToggleButton)> = Vec::new();
         for kind in ClientKind::ALL {
             let pill = gtk4::ToggleButton::new();
-            pill.set_label(kind.label());
+            // Coloured initials chip + text label (no fake brand
+            // icons exist in Adwaita for these clients).
+            let (initials, chip_class) = client_chip(kind);
+            let chip = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+            chip.add_css_class("sm-chip");
+            chip.add_css_class(chip_class);
+            let chip_label = gtk4::Label::new(Some(initials));
+            chip.append(&chip_label);
+            let content = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+            content.append(&chip);
+            let pill_text = gtk4::Label::new(Some(kind.label()));
+            content.append(&pill_text);
+            pill.set_child(Some(&content));
+            pill.update_property(&[gtk4::accessible::Property::Label(kind.label())]);
             pill.set_tooltip_text(Some(&format!(
                 "Copy skill references in {} format",
                 kind.label()
@@ -653,12 +678,10 @@ impl SimpleComponent for QuickCopy {
         let widgets = view_output!();
 
         // Accessibility: the dropdown has no visible label; the status
-        // line is text (never colour-only) and ellipsises on overflow.
+        // line is text (never colour-only) and ellipsises on overflow
+        // (set in view!).
         project_dropdown.update_property(&[gtk4::accessible::Property::Label("Project")]);
         project_dropdown.set_tooltip_text(Some("Project to copy skills from"));
-        widgets
-            .status_label
-            .set_ellipsize(gtk4::pango::EllipsizeMode::End);
 
         ComponentParts { model, widgets }
     }
@@ -690,6 +713,7 @@ impl SimpleComponent for QuickCopy {
                     let reference = reference_for(skill, self.client);
                     let result = self.source.copy(&reference);
                     self.status = copy_status_for(&result, &reference);
+                    let _ = sender.output(QuickCopyOutput::Toast(self.status.clone()));
                 }
             }
             QuickCopyMsg::SkillActivated(index) => {
@@ -800,6 +824,7 @@ impl SimpleComponent for QuickCopy {
                     }
                     _ => self.status = "Nothing to deploy yet.".to_string(),
                 }
+                let _ = sender.output(QuickCopyOutput::Toast(self.status.clone()));
             }
         }
     }

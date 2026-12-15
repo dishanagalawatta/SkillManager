@@ -116,6 +116,21 @@ pub fn index_of_client(client: ClientKind) -> usize {
         .expect("every ClientKind is in ALL")
 }
 
+/// Coloured initials chip for a format pill: short label text plus
+/// its theme CSS class (`.sm-chip-<client>` in `theme.rs`, palette
+/// backgrounds with white text — no fake brand icons exist in
+/// Adwaita for these clients). Pure.
+pub fn client_chip(client: ClientKind) -> (&'static str, &'static str) {
+    match client {
+        ClientKind::ClaudeCode => ("C", "sm-chip-claude"),
+        ClientKind::Codex => ("Co", "sm-chip-codex"),
+        ClientKind::Cursor => ("Cu", "sm-chip-cursor"),
+        ClientKind::OpenCode => ("OC", "sm-chip-opencode"),
+        ClientKind::GeminiCli => ("G", "sm-chip-gemini"),
+        ClientKind::Antigravity => ("A", "sm-chip-antigravity"),
+    }
+}
+
 /// Status-line text for a copy attempt: `Copied: <reference>` on
 /// success, the error string verbatim on failure. Pure.
 pub fn copy_status_for(result: &Result<(), String>, reference: &str) -> String {
@@ -358,6 +373,32 @@ mod tests {
             "clipboard unavailable (demo)"
         );
         assert!(source.copied_texts().is_empty());
+    }
+
+    #[test]
+    fn client_chip_covers_all_six_clients() {
+        assert_eq!(client_chip(ClientKind::ClaudeCode), ("C", "sm-chip-claude"));
+        assert_eq!(client_chip(ClientKind::Codex), ("Co", "sm-chip-codex"));
+        assert_eq!(client_chip(ClientKind::Cursor), ("Cu", "sm-chip-cursor"));
+        assert_eq!(
+            client_chip(ClientKind::OpenCode),
+            ("OC", "sm-chip-opencode")
+        );
+        assert_eq!(client_chip(ClientKind::GeminiCli), ("G", "sm-chip-gemini"));
+        assert_eq!(
+            client_chip(ClientKind::Antigravity),
+            ("A", "sm-chip-antigravity")
+        );
+        // Classes are distinct per client (theme defines one bg each).
+        let mut classes: Vec<&str> = ClientKind::ALL.iter().map(|k| client_chip(*k).1).collect();
+        classes.sort_unstable();
+        classes.dedup();
+        assert_eq!(classes.len(), 6);
+        // Initials are non-empty and short (chip-sized).
+        for kind in ClientKind::ALL {
+            let (initials, _) = client_chip(kind);
+            assert!(!initials.is_empty() && initials.chars().count() <= 2);
+        }
     }
 
     #[test]
