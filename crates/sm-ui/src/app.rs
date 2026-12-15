@@ -130,14 +130,37 @@ pub struct App {
     toast_overlay: adw::ToastOverlay,
 }
 
+/// Shipped app icon name (installed by the .deb into
+/// hicolor `*/apps/` at 16–512px).
+pub const BRAND_ICON_APP: &str = "app.skillmanager.SkillManager";
+/// Fallback when the app icon is not installed (dev runs from a
+/// bare checkout): the previous symbolic gear.
+pub const BRAND_ICON_FALLBACK: &str = "applications-system-symbolic";
+
+/// Pure brand-icon selection: real app logo at 48px when the icon
+/// theme provides it, else the symbolic gear at its previous size.
+pub fn brand_icon_name(theme_has_app_icon: bool) -> (&'static str, i32) {
+    if theme_has_app_icon {
+        (BRAND_ICON_APP, 48)
+    } else {
+        (BRAND_ICON_FALLBACK, 16)
+    }
+}
+
 /// Sidebar brand header: app icon tile + name + version caption.
-/// Built imperatively (icon tiles stay out of `view!`).
+/// Built imperatively (icon tiles stay out of `view!`). The icon is
+/// resolved against the live icon theme at construction: the
+/// shipped full-colour logo when installed, the symbolic gear
+/// otherwise (never a broken-image glyph).
 fn brand_block() -> gtk4::Box {
     let root = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
     let tile = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
     tile.add_css_class("sm-icon-tile");
     tile.set_valign(gtk4::Align::Center);
-    let icon = gtk4::Image::from_icon_name("applications-system-symbolic");
+    let has_app_icon = gtk4::IconTheme::default().has_icon(BRAND_ICON_APP);
+    let (icon_name, pixel_size) = brand_icon_name(has_app_icon);
+    let icon = gtk4::Image::from_icon_name(icon_name);
+    icon.set_pixel_size(pixel_size);
     icon.set_valign(gtk4::Align::Center);
     icon.set_accessible_role(gtk4::AccessibleRole::Presentation);
     tile.append(&icon);
@@ -502,6 +525,12 @@ impl SimpleComponent for App {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn brand_icon_prefers_shipped_logo_else_gear_fallback() {
+        assert_eq!(brand_icon_name(true), ("app.skillmanager.SkillManager", 48));
+        assert_eq!(brand_icon_name(false), ("applications-system-symbolic", 16));
+    }
 
     #[test]
     fn four_destinations_in_sidebar_order() {

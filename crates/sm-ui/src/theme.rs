@@ -39,13 +39,8 @@ pub fn css() -> String {
 .sm-nav-settings { color: alpha(@view_fg_color, 0.55); }
 .sm-nav-updates { color: @green_5; }
 .sm-nav-selected image { color: @accent_fg_color; }
-.sm-chip { border-radius: 6px; padding: 1px 6px; font-weight: 700; }
-.sm-chip-claude { background-color: @purple_4; color: white; }
-.sm-chip-codex { background-color: @blue_4; color: white; }
-.sm-chip-cursor { background-color: @dark_3; color: white; }
-.sm-chip-opencode { background-color: @orange_4; color: white; }
-.sm-chip-gemini { background-color: @blue_3; color: white; }
-.sm-chip-antigravity { background-color: @green_5; color: white; }
+.sm-chip { border-radius: 6px; padding: 1px 6px; }
+.sm-chip-dark { background-color: black; }
 .sm-empty-icon { color: @accent_color; }
 .sm-status-icon { color: @accent_color; }
 "
@@ -131,12 +126,7 @@ mod tests {
             ".sm-nav-settings",
             ".sm-nav-updates",
             ".sm-chip",
-            ".sm-chip-claude",
-            ".sm-chip-codex",
-            ".sm-chip-cursor",
-            ".sm-chip-opencode",
-            ".sm-chip-gemini",
-            ".sm-chip-antigravity",
+            ".sm-chip-dark",
             ".sm-empty-icon",
             ".sm-status-icon",
         ] {
@@ -162,7 +152,13 @@ mod tests {
         assert!(css.contains("box-shadow: inset 3px 0 0 @accent_color"));
         assert!(css.contains("transition: background 150ms ease"));
         assert!(css.contains("@blue_3") && css.contains("@purple_3"));
-        assert!(css.contains("@green_5") && css.contains("@orange_4"));
-        assert!(css.contains("@purple_4") && css.contains("@dark_3"));
+        assert!(css.contains("@green_5"));
+        // Intentional exception to "no literal colours": the named
+        // colour `black` backs the white-recoloured client logos
+        // (codex/cursor/opencode) in format-pill chips. It is a CSS
+        // colour keyword, not a hex/rgb literal, and is scheme-
+        // independent by design (white marks need black in BOTH
+        // schemes) — hence allowed alongside the no-hex invariant.
+        assert!(css.contains("background-color: black"));
     }
 }

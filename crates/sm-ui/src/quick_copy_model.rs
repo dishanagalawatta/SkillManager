@@ -116,18 +116,51 @@ pub fn index_of_client(client: ClientKind) -> usize {
         .expect("every ClientKind is in ALL")
 }
 
-/// Coloured initials chip for a format pill: short label text plus
-/// its theme CSS class (`.sm-chip-<client>` in `theme.rs`, palette
-/// backgrounds with white text — no fake brand icons exist in
-/// Adwaita for these clients). Pure.
-pub fn client_chip(client: ClientKind) -> (&'static str, &'static str) {
+/// Embedded brand logo for a format pill (see `assets/clients/`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClientLogo {
+    /// 96×96 RGBA PNG bytes (embedded at compile time).
+    pub bytes: &'static [u8],
+    /// Marks rendered in white (Codex/Cursor/OpenCode) need a dark
+    /// chip background to be visible; brand-coloured marks sit on
+    /// transparent.
+    pub dark_chip: bool,
+}
+
+const LOGO_CLAUDE: &[u8] = include_bytes!("../assets/clients/claude.png");
+const LOGO_CODEX: &[u8] = include_bytes!("../assets/clients/codex.png");
+const LOGO_CURSOR: &[u8] = include_bytes!("../assets/clients/cursor.png");
+const LOGO_OPENCODE: &[u8] = include_bytes!("../assets/clients/opencode.png");
+const LOGO_GEMINI: &[u8] = include_bytes!("../assets/clients/gemini.png");
+const LOGO_ANTIGRAVITY: &[u8] = include_bytes!("../assets/clients/antigravity.png");
+
+/// The embedded logo for a client kind. Pure (byte constants only).
+pub fn client_logo(client: ClientKind) -> ClientLogo {
     match client {
-        ClientKind::ClaudeCode => ("C", "sm-chip-claude"),
-        ClientKind::Codex => ("Co", "sm-chip-codex"),
-        ClientKind::Cursor => ("Cu", "sm-chip-cursor"),
-        ClientKind::OpenCode => ("OC", "sm-chip-opencode"),
-        ClientKind::GeminiCli => ("G", "sm-chip-gemini"),
-        ClientKind::Antigravity => ("A", "sm-chip-antigravity"),
+        ClientKind::ClaudeCode => ClientLogo {
+            bytes: LOGO_CLAUDE,
+            dark_chip: false,
+        },
+        ClientKind::Codex => ClientLogo {
+            bytes: LOGO_CODEX,
+            dark_chip: true,
+        },
+        ClientKind::Cursor => ClientLogo {
+            bytes: LOGO_CURSOR,
+            dark_chip: true,
+        },
+        ClientKind::OpenCode => ClientLogo {
+            bytes: LOGO_OPENCODE,
+            dark_chip: true,
+        },
+        ClientKind::GeminiCli => ClientLogo {
+            bytes: LOGO_GEMINI,
+            dark_chip: false,
+        },
+        ClientKind::Antigravity => ClientLogo {
+            bytes: LOGO_ANTIGRAVITY,
+            dark_chip: false,
+        },
     }
 }
 
@@ -376,29 +409,38 @@ mod tests {
     }
 
     #[test]
-    fn client_chip_covers_all_six_clients() {
-        assert_eq!(client_chip(ClientKind::ClaudeCode), ("C", "sm-chip-claude"));
-        assert_eq!(client_chip(ClientKind::Codex), ("Co", "sm-chip-codex"));
-        assert_eq!(client_chip(ClientKind::Cursor), ("Cu", "sm-chip-cursor"));
-        assert_eq!(
-            client_chip(ClientKind::OpenCode),
-            ("OC", "sm-chip-opencode")
-        );
-        assert_eq!(client_chip(ClientKind::GeminiCli), ("G", "sm-chip-gemini"));
-        assert_eq!(
-            client_chip(ClientKind::Antigravity),
-            ("A", "sm-chip-antigravity")
-        );
-        // Classes are distinct per client (theme defines one bg each).
-        let mut classes: Vec<&str> = ClientKind::ALL.iter().map(|k| client_chip(*k).1).collect();
-        classes.sort_unstable();
-        classes.dedup();
-        assert_eq!(classes.len(), 6);
-        // Initials are non-empty and short (chip-sized).
+    fn client_logo_covers_all_six_clients() {
+        // Every client has embedded, non-trivial PNG bytes.
         for kind in ClientKind::ALL {
-            let (initials, _) = client_chip(kind);
-            assert!(!initials.is_empty() && initials.chars().count() <= 2);
+            let logo = client_logo(kind);
+            assert!(
+                logo.bytes.len() > 100,
+                "{kind:?} logo suspiciously small: {} bytes",
+                logo.bytes.len()
+            );
+            // PNG magic signature.
+            assert_eq!(&logo.bytes[0..4], b"\x89PNG", "{kind:?} not a PNG");
         }
+        // Dark-chip set is exactly the white-recolored marks.
+        assert!(!client_logo(ClientKind::ClaudeCode).dark_chip);
+        assert!(client_logo(ClientKind::Codex).dark_chip);
+        assert!(client_logo(ClientKind::Cursor).dark_chip);
+        assert!(client_logo(ClientKind::OpenCode).dark_chip);
+        assert!(!client_logo(ClientKind::GeminiCli).dark_chip);
+        assert!(!client_logo(ClientKind::Antigravity).dark_chip);
+        let dark_count = ClientKind::ALL
+            .iter()
+            .filter(|kind| client_logo(**kind).dark_chip)
+            .count();
+        assert_eq!(dark_count, 3);
+        // Logos are distinct assets per client.
+        let mut samples: Vec<&[u8]> = ClientKind::ALL
+            .iter()
+            .map(|k| client_logo(*k).bytes)
+            .collect();
+        samples.sort_unstable();
+        samples.dedup();
+        assert_eq!(samples.len(), 6);
     }
 
     #[test]
