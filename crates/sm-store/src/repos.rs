@@ -479,6 +479,20 @@ impl CommandRepo for Store {
         Ok(())
     }
 
+    fn update_command(&self, command: &Command) -> DomainResult<()> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let updated = conn
+            .execute(
+                "UPDATE commands SET name = ?1, icon = ?2 WHERE id = ?3",
+                rusqlite::params![command.name, command.icon, command.id.to_string()],
+            )
+            .map_err(storage_err)?;
+        if updated == 0 {
+            return Err(not_found("command", command.id));
+        }
+        Ok(())
+    }
+
     fn list_commands(&self) -> DomainResult<Vec<Command>> {
         let conn = self.conn.lock().expect("store mutex poisoned");
         let mut stmt = conn
