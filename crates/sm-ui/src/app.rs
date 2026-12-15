@@ -207,11 +207,17 @@ impl SimpleComponent for App {
             adw::NavigationSplitView {
                 #[wrap(Some)]
                 set_sidebar = &adw::NavigationPage {
+                    // Title kept (split-view naming + no
+                    // "missing a title" warning) but hidden in the
+                    // header bar: the brand block inside is the
+                    // sidebar's visual header.
                     set_title: "Sections",
 
                     #[wrap(Some)]
                     set_child = &adw::ToolbarView {
-                        add_top_bar = &adw::HeaderBar {},
+                        add_top_bar = &adw::HeaderBar {
+                            set_show_title: false,
+                        },
 
                         #[wrap(Some)]
                         set_content = &gtk::Box {
