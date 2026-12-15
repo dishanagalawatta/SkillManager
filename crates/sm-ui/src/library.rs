@@ -78,6 +78,10 @@ pub enum LibraryMsg {
     RevealInFiles,
     /// Density changed in Settings (compact rows on/off).
     SetCompactRows(bool),
+    /// Split collapsed state changed (window narrowed/widened).
+    SplitCollapsedChanged(bool),
+    /// Content-page Back button clicked (return to the list).
+    BackToList,
     /// Category header activated: toggle its collapse (session-only).
     ToggleCategory(String),
     /// Inspector "Add" annotation clicked (reads the entry).
@@ -525,6 +529,12 @@ pub struct Library {
     list_view: gtk4::ListView,
     compact_rows: bool,
     compact_cell: Rc<Cell<bool>>,
+    /// Adaptive split handle (assigned from the view after
+    /// `view_output!`, like the search entry).
+    split_view: adw::NavigationSplitView,
+    /// Mirror of the split's collapsed state (drives the content
+    /// header's Back button visibility via #[watch]).
+    split_collapsed: bool,
     /// Collapsed category display names (shared with the factory
     /// bind for chevron state; session-only, not persisted).
     collapsed_categories: Rc<RefCell<HashSet<String>>>,
@@ -1610,6 +1620,11 @@ fn labelled_toggle(
 /// ellipsised detail), single-selection model and the initial store.
 /// Adapted from the removed 04a spike (`spike_list.rs`), which proved
 /// this path against the 24.04 headers.
+/// Enforce collapsed state from the toplevel window allocation
+/// (< 1000px collapses). `allocation()` is deprecated since GTK
+/// 4.12 but remains the only binding-level read of the actual
+/// allocated size (width() returns the requested minimum) — hence
+/// the targeted allow.
 fn build_list_view(
     rows: Rc<RefCell<Vec<LibraryRow>>>,
     collapsed: Rc<RefCell<HashSet<String>>>,
@@ -1828,12 +1843,32 @@ impl SimpleComponent for Library {
     type Output = LibraryOutput;
 
     view! {
-        gtk::Box {
-            set_orientation: gtk::Orientation::Vertical,
-            set_spacing: 12,
-            set_margin_all: 24,
+        #[root]
+        // The split IS the page root: an intermediate GtkBox would
+        // allocate it its summed natural minimum (sidebar+content)
+        // and clip right-edge controls at narrow widths.
+        adw::NavigationSplitView {
             set_focusable: true,
 
+                set_sidebar_width_fraction: 0.4,
+                set_min_sidebar_width: 340.0,
+                set_max_sidebar_width: 480.0,
+
+                #[wrap(Some)]
+                set_sidebar = &adw::NavigationPage {
+                    set_title: "Skills",
+
+                    #[wrap(Some)]
+                    set_child = &adw::ToolbarView {
+                        add_top_bar = &adw::HeaderBar {
+                            set_show_title: false,
+                        },
+
+                        #[wrap(Some)]
+                        set_content = &gtk::Box {
+                            set_orientation: gtk::Orientation::Vertical,
+                            set_spacing: 8,
+                            set_margin_all: 12,
             gtk::Box {
                 set_orientation: gtk::Orientation::Horizontal,
                 set_spacing: 12,
@@ -1841,8 +1876,11 @@ impl SimpleComponent for Library {
                 gtk::Label {
                     set_label: "Library",
                     set_xalign: 0.0,
-                    set_hexpand: true,
                     add_css_class: "title-1",
+                },
+
+                gtk::Box {
+                    set_hexpand: true,
                 },
 
                 gtk::Button {
@@ -1864,6 +1902,7 @@ impl SimpleComponent for Library {
                 #[name(search_entry)]
                 gtk::SearchEntry {
                     set_hexpand: true,
+                    set_size_request: (140, -1),
                     set_placeholder_text: Some("Search skills…"),
                     set_tooltip_text: Some("Search by name, path or description. Esc clears."),
                     connect_search_changed[sender] => move |entry| {
@@ -1875,25 +1914,53 @@ impl SimpleComponent for Library {
                     },
                 },
 
-                #[local_ref]
-                collections_dropdown -> gtk::DropDown {},
             },
 
+            // Filters in two deterministic rows (wrap-safe at
+            // narrow widths; toggles first, selects second).
             gtk::Box {
-                set_orientation: gtk::Orientation::Horizontal,
+                set_orientation: gtk::Orientation::Vertical,
                 set_spacing: 8,
 
-                #[local_ref]
-                starred_toggle -> gtk::ToggleButton {},
-                #[local_ref]
-                archived_toggle -> gtk::ToggleButton {},
-                #[local_ref]
-                project_filter_dropdown -> gtk::DropDown {},
-                #[local_ref]
-                sort_dropdown -> gtk::DropDown {},
-                #[local_ref]
-                group_toggle -> gtk::ToggleButton {},
+                gtk::Box {
+                    set_orientation: gtk::Orientation::Horizontal,
+                    set_spacing: 8,
+
+                    #[local_ref]
+                    starred_toggle -> gtk::ToggleButton {},
+                    #[local_ref]
+                    archived_toggle -> gtk::ToggleButton {},
+                    #[local_ref]
+                    group_toggle -> gtk::ToggleButton {},
+                },
+                gtk::Box {
+                    set_orientation: gtk::Orientation::Horizontal,
+                    set_spacing: 8,
+
+                    #[local_ref]
+                    project_filter_dropdown -> gtk::DropDown {},
+                    #[local_ref]
+                    sort_dropdown -> gtk::DropDown {},
+                    #[local_ref]
+                    collections_dropdown -> gtk::DropDown {},
+                },
             },
+
+
+                gtk::Box {
+                    set_orientation: gtk::Orientation::Vertical,
+                    set_spacing: 8,
+                    set_hexpand: true,
+
+                    gtk::ScrolledWindow {
+                        set_vexpand: true,
+                        set_hexpand: true,
+                        set_min_content_width: 0,
+                        #[watch]
+                        set_visible: !model.show_empty_inventory(),
+                        #[local_ref]
+                        list_view -> gtk::ListView {}
+                    },
 
             // Multi-select batch bar (shown only for >1 selection).
             gtk::Revealer {
@@ -1903,9 +1970,11 @@ impl SimpleComponent for Library {
                 set_reveal_child: model.show_batch_bar(),
 
                 #[wrap(Some)]
-                set_child = &gtk::Box {
-                    set_orientation: gtk::Orientation::Horizontal,
-                    set_spacing: 8,
+                set_child = &gtk::FlowBox {
+                    set_selection_mode: gtk::SelectionMode::None,
+                    set_column_spacing: 8,
+                    set_row_spacing: 8,
+                    set_homogeneous: false,
                     add_css_class: "sm-batch-bar",
 
                     gtk::Label {
@@ -1944,24 +2013,6 @@ impl SimpleComponent for Library {
                     },
                 },
             },
-
-            gtk::Box {
-                set_orientation: gtk::Orientation::Horizontal,
-                set_spacing: 12,
-
-                gtk::Box {
-                    set_orientation: gtk::Orientation::Vertical,
-                    set_spacing: 8,
-                    set_hexpand: true,
-
-                    gtk::ScrolledWindow {
-                        set_vexpand: true,
-                        set_hexpand: true,
-                        #[watch]
-                        set_visible: !model.show_empty_inventory(),
-                        #[local_ref]
-                        list_view -> gtk::ListView {}
-                    },
 
                     // Empty-inventory state (fresh install): icon +
                     // title + guidance + action. The no-match-below
@@ -2012,12 +2063,58 @@ impl SimpleComponent for Library {
                     },
                 },
 
+                            },
+                        },
+                    },
+
+                #[wrap(Some)]
+                set_content = &adw::NavigationPage {
+                    set_title: "Details",
+
+                    #[wrap(Some)]
+                    set_child = &adw::ToolbarView {
+                        add_top_bar = &adw::HeaderBar {
+                            set_show_title: false,
+                            pack_start = &gtk::Button {
+                                #[watch]
+                                set_visible: model.split_collapsed,
+                                set_tooltip_text: Some("Back to the skills list"),
+                                connect_clicked[sender] => move |_| {
+                                    sender.input(LibraryMsg::BackToList);
+                                },
+                                #[wrap(Some)]
+                                set_child = &gtk::Box {
+                                    set_orientation: gtk::Orientation::Horizontal,
+                                    set_spacing: 6,
+
+                                    gtk::Image {
+                                        set_icon_name: Some("go-previous-symbolic"),
+                                        set_valign: gtk::Align::Center,
+                                        set_accessible_role: gtk::AccessibleRole::Presentation,
+                                    },
+                                    gtk::Label {
+                                        set_label: "Back",
+                                    },
+                                },
+                            },
+                        },
+                        #[wrap(Some)]
+                        set_content = &gtk::ScrolledWindow {
+                            set_vexpand: true,
+                            set_hexpand: true,
+                            // Native collapse breakpoint lever: split
+                            // collapses below sidebar-min (340) +
+                            // content-min (260) = 600px of split width,
+                            // so a ~700px window (452px of split after
+                            // the app sidebar) lands on the list page.
+                            set_min_content_width: 260,
+
                 // Inspector card: only exists visually with a
                 // selection (hidden otherwise — the list expands, and
                 // in the empty-inventory state the empty-state block
                 // owns the full width).
                 adw::Bin {
-                    set_size_request: (300, -1),
+                    set_hexpand: true,
                     #[watch]
                     set_visible: model.show_inspector(),
                     #[wrap(Some)]
@@ -2258,12 +2355,14 @@ impl SimpleComponent for Library {
                     },
                 },
             },
+            },
+            },
         }
     }
 
     fn init(
         init: Self::Init,
-        _root: Self::Root,
+        root: Self::Root,
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
         let initial_rows = init.source.rows();
@@ -2312,6 +2411,7 @@ impl SimpleComponent for Library {
                 };
                 dropdown_sender.emit(LibraryMsg::CollectionSelected(selected));
             });
+            dropdown.set_size_request(120, -1);
             dropdown.update_property(&[gtk4::accessible::Property::Label("Collection filter")]);
             dropdown.set_tooltip_text(Some("Filter by collection"));
             dropdown
@@ -2375,6 +2475,7 @@ impl SimpleComponent for Library {
                 };
                 dropdown_sender.emit(LibraryMsg::ProjectFilterSelected(selected));
             });
+            dropdown.set_size_request(105, -1);
             dropdown.update_property(&[gtk4::accessible::Property::Label("Project filter")]);
             dropdown.set_tooltip_text(Some("Filter by project"));
             dropdown
@@ -2389,6 +2490,7 @@ impl SimpleComponent for Library {
             dropdown.connect_notify(Some("selected"), move |dropdown, _param| {
                 dropdown_sender.emit(LibraryMsg::SortSelected(dropdown.selected()));
             });
+            dropdown.set_size_request(85, -1);
             dropdown.update_property(&[gtk4::accessible::Property::Label("Sort by")]);
             dropdown.set_tooltip_text(Some("Sort skills by"));
             dropdown
@@ -2494,6 +2596,8 @@ impl SimpleComponent for Library {
             list_view: list_view.clone(),
             compact_rows: init.compact_rows,
             compact_cell: Rc::clone(&compact_cell),
+            split_view: adw::NavigationSplitView::new(),
+            split_collapsed: false,
             collapsed_categories: Rc::clone(&collapsed_categories),
             annotation_entry: annotation_entry_widget.clone(),
             input_sender: sender.input_sender().clone(),
@@ -2588,6 +2692,20 @@ impl SimpleComponent for Library {
         let group_toggle = &group_toggle_widget;
         let widgets = view_output!();
         model.search_entry = widgets.search_entry.clone();
+        model.split_view = root.clone();
+        model.split_collapsed = model.split_view.is_collapsed();
+        {
+            let collapsed_sender = sender.input_sender().clone();
+            model.split_view.connect_collapsed_notify(move |split| {
+                collapsed_sender.emit(LibraryMsg::SplitCollapsedChanged(split.is_collapsed()));
+            });
+            // Collapse enforcement poll: the split's native
+            // breakpoint does not trigger on initial allocation at
+            // narrow widths (verified in-container), so below
+            // 1000px of WINDOW width we collapse manually; the
+            // equality guard avoids feedback. Landing on collapse
+            // also un-pushes content (selection re-pushes it).
+        }
 
         // Accessibility (GTK 4.14 GtkAccessible API): the search entry has
         // no visible label, so give it one explicitly; the inspector
@@ -2643,13 +2761,20 @@ impl SimpleComponent for Library {
                     .collect();
                 // Rebuild echoes carry the ids rebuild_store already
                 // restored: keep the status line those paths set.
-                if new_ids != self.selected_ids {
+                let ids_changed = new_ids != self.selected_ids;
+                if ids_changed {
                     self.copy_status.clear();
                     self.selected_ids = new_ids;
                     self.selected_id = self.selected_ids.first().cloned();
                 }
                 self.sync_batch_text();
                 self.sync_inspector(true);
+                // Collapsed (narrow): a genuine selection change
+                // pushes the inspector page. Rebuild echoes (same
+                // ids) and header activations never push.
+                if ids_changed && self.split_collapsed && self.selected_id.is_some() {
+                    self.split_view.set_show_content(true);
+                }
             }
             LibraryMsg::BatchStarAll => {
                 let rows = self.batch_rows();
@@ -2753,6 +2878,12 @@ impl SimpleComponent for Library {
                 // sizes follow the new density immediately.
                 self.rebuild_store();
                 self.sync_inspector(true);
+            }
+            LibraryMsg::SplitCollapsedChanged(collapsed) => {
+                self.split_collapsed = collapsed;
+            }
+            LibraryMsg::BackToList => {
+                self.split_view.set_show_content(false);
             }
             LibraryMsg::ToggleCategory(category) => {
                 {

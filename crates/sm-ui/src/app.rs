@@ -586,7 +586,7 @@ impl SimpleComponent for App {
         // --- Library page: real component (lane 04b), root widget
         // provided from init via its Controller (see below) ---
         #[local_ref]
-        library_page -> gtk::Box {},
+        library_page -> adw::NavigationSplitView {},
 
         // --- QuickCopy page: real component (lane 04c), root widget
         // provided from init via its Controller (see below) ---
@@ -823,12 +823,13 @@ impl SimpleComponent for App {
         // Register the four pages with the stack. Done imperatively
         // (`add_named` + page title) because libadwaita 1.5 has no
         // `add_titled_named` — that binding needs a newer libadwaita.
-        for (child, page) in [
-            (&widgets.library_page, Page::Library),
-            (&widgets.quickcopy_page, Page::QuickCopy),
-            (&widgets.settings_page, Page::Settings),
-            (&widgets.updates_page, Page::Updates),
-        ] {
+        let pages: [(&gtk4::Widget, Page); 4] = [
+            (widgets.library_page.upcast_ref(), Page::Library),
+            (widgets.quickcopy_page.upcast_ref(), Page::QuickCopy),
+            (widgets.settings_page.upcast_ref(), Page::Settings),
+            (widgets.updates_page.upcast_ref(), Page::Updates),
+        ];
+        for (child, page) in pages {
             widgets
                 .stack
                 .add_named(child, Some(page.name()))
