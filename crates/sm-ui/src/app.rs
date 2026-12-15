@@ -4,12 +4,14 @@
 //! `quick_copy`, `settings`, `updates`) hosted here via their
 //! `Controller`s. What is meant to survive
 //! from this module is the shell shape: `AdwApplicationWindow` +
-//! `AdwHeaderBar` + `AdwNavigationSplitView` sidebar of labelled toggle
-//! buttons driving an `AdwViewStack`, plus the `Theme` CSS installed at
-//! startup.
+//! `AdwToolbarView` whose header bar carries the brand block and
+//! four labelled nav pills (radio-grouped toggle buttons) driving
+//! an `AdwViewStack`, plus the `Theme` CSS installed at startup.
+//! (The Library page keeps its own internal adaptive split; the
+//! app shell itself is a flat top bar.)
 //!
 //! Accessibility spike-level: the window and header carry the
-//! "SkillManager" title, every sidebar destination is a labelled toggle
+//! "SkillManager" title, every header destination is a labelled toggle
 //! button (never an icon-only button), the toggles form a radio group so
 //! assistive tech sees one active page, and the stack/pages are focusable
 //! widgets reachable by keyboard.
@@ -19,10 +21,9 @@ use std::sync::Arc;
 
 use gtk4::prelude::*;
 use relm4::Controller;
-use relm4::adw::prelude::*; // NavigationPage/ViewStack/HeaderBar setters used by view!
 use relm4::prelude::*;
 
-/// The four shell destinations, in sidebar order.
+/// The four shell destinations, in header order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     Library,
@@ -32,7 +33,7 @@ pub enum Page {
 }
 
 impl Page {
-    /// All destinations in sidebar order (also the `AdwViewStack` order).
+    /// All destinations in header order (also the `AdwViewStack` order).
     pub const ALL: [Page; 4] = [
         Page::Library,
         Page::QuickCopy,
@@ -50,7 +51,7 @@ impl Page {
         }
     }
 
-    /// Sidebar/header title — always a text label, never icon-only.
+    /// Header pill title — always a text label, never icon-only.
     pub const fn title(self) -> &'static str {
         match self {
             Page::Library => "Library",
@@ -379,8 +380,8 @@ impl App {
         }
     }
 
-    /// Single page-switch path (sidebar, shortcuts, outputs):
-    /// stack + sidebar sync + last-page persistence + Library
+    /// Single page-switch path (header pills, shortcuts, outputs):
+    /// stack + header-pills sync + last-page persistence + Library
     /// refresh-on-navigate.
     fn select_page(&mut self, page: Page) {
         let changed = self.page != page;
@@ -390,7 +391,7 @@ impl App {
         self.stack.set_visible_child_name(page.name());
         let _ = self.window_source.borrow_mut().save_last_page(page.name());
         if changed {
-            // Sync sidebar active state + accent (covers
+            // Sync header pill active state + accent (covers
             // output-driven switches, e.g. Library's
             // GoToSettings). The `changed` guard keeps the
             // toggled->SelectPage echo from looping: the
@@ -416,7 +417,7 @@ impl App {
     }
 }
 
-/// Sidebar brand header: app icon tile + name + version caption.
+/// Header brand block: app icon tile + name + version caption.
 /// Built imperatively (icon tiles stay out of `view!`). The icon is
 /// resolved against the live icon theme at construction: the
 /// shipped full-colour logo when installed, the symbolic gear
@@ -440,13 +441,14 @@ fn brand_block() -> gtk4::Box {
     tile.append(&icon);
 
     let texts = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-    texts.set_hexpand(true);
     texts.set_valign(gtk4::Align::Center);
     let title = gtk4::Label::new(Some("SkillManager"));
     title.set_xalign(0.0);
+    title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
     title.add_css_class("title-2");
     let version = gtk4::Label::new(Some(&format!("Version {}", env!("CARGO_PKG_VERSION"))));
     version.set_xalign(0.0);
+    version.set_ellipsize(gtk4::pango::EllipsizeMode::End);
     version.add_css_class("caption");
     version.add_css_class("sm-page-subtitle");
     texts.append(&title);
@@ -457,8 +459,10 @@ fn brand_block() -> gtk4::Box {
     root
 }
 
-/// One sidebar destination: icon+label toggle row. The label text is
+/// One header destination pill: icon+label toggle. The label text is
 /// the accessible name (also set explicitly); the icon is decorative.
+/// The label ellipsizes first at narrow widths so the header row
+/// squeezes instead of overflowing.
 fn nav_button(
     icon_name: &str,
     tint_class: &str,
@@ -476,6 +480,7 @@ fn nav_button(
     let text = gtk4::Label::new(Some(label));
     text.set_xalign(0.0);
     text.set_hexpand(true);
+    text.set_ellipsize(gtk4::pango::EllipsizeMode::End);
     content.append(&image);
     content.append(&text);
     button.set_child(Some(&content));
@@ -507,61 +512,13 @@ impl SimpleComponent for App {
             set_title: Some("SkillManager"),
             set_default_size: (1200, 760),
 
-            adw::NavigationSplitView {
-                set_sidebar_width_fraction: 0.2,
-                set_min_sidebar_width: 180.0,
-                set_max_sidebar_width: 300.0,
-                #[wrap(Some)]
-                set_sidebar = &adw::NavigationPage {
-                    // Title kept (split-view naming + no
-                    // "missing a title" warning) but hidden in the
-                    // header bar: the brand block inside is the
-                    // sidebar's visual header.
-                    set_title: "Sections",
-
-                    #[wrap(Some)]
-                    set_child = &adw::ToolbarView {
-                        add_top_bar = &adw::HeaderBar {
-                            set_show_title: false,
-                        },
-
-                        #[wrap(Some)]
-                        set_content = &gtk::Box {
-                            set_orientation: gtk::Orientation::Vertical,
-                            set_spacing: 6,
-                            set_margin_all: 12,
-                            add_css_class: "sm-sidebar",
-
-                            #[local_ref]
-                            brand_block -> gtk::Box {},
-
-                            #[local_ref]
-                            library_btn -> gtk::ToggleButton {},
-                            #[local_ref]
-                            quickcopy_btn -> gtk::ToggleButton {},
-                            #[local_ref]
-                            settings_btn -> gtk::ToggleButton {},
-                            #[local_ref]
-                            updates_btn -> gtk::ToggleButton {},
-                        },
-                    },
-                },
-
-                #[wrap(Some)]
-                set_content = &adw::NavigationPage {
-                    set_title: "SkillManager",
-
-                    #[wrap(Some)]
-                    set_child = &adw::ToolbarView {
-                        add_top_bar = &adw::HeaderBar {
-                            #[wrap(Some)]
-                            set_title_widget = &adw::WindowTitle {
-                                set_title: "SkillManager",
-                            },
-                        },
-                        set_content: Some(&toast_overlay),
-                    },
-                },
+            #[name(app_toolbar)]
+            adw::ToolbarView {
+                // Top bar (brand + nav pills) is added imperatively
+                // in `init` after view_output! (the header widgets
+                // are built imperatively); content is the toast
+                // overlay over the page stack.
+                set_content: Some(&toast_overlay),
             },
         },
 
@@ -755,7 +712,7 @@ impl SimpleComponent for App {
                 crate::updates::UpdatesOutput::Toast(text) => AppMsg::ShowToast(text),
             });
 
-        // Sidebar brand + nav buttons (imperative icon+label rows).
+        // Header brand + nav pills (imperative icon+label toggles).
         let brand_block_widget = brand_block();
         let nav_sender = sender.input_sender().clone();
         let library_btn_widget = nav_button(
@@ -804,11 +761,6 @@ impl SimpleComponent for App {
             hotkeys: Arc::clone(&init.hotkeys),
         };
 
-        let brand_block = &brand_block_widget;
-        let library_btn = &library_btn_widget;
-        let quickcopy_btn = &quickcopy_btn_widget;
-        let settings_btn = &settings_btn_widget;
-        let updates_btn = &updates_btn_widget;
         let library_page_widget = model.library.widget().clone();
         let library_page = &library_page_widget;
         let quickcopy_page_widget = model.quick_copy.widget().clone();
@@ -843,17 +795,36 @@ impl SimpleComponent for App {
         model.toast_overlay = widgets.toast_overlay.clone();
         model.stack.set_visible_child_name(model.page.name());
 
-        // Radio-group the sidebar toggles so exactly one page is active
+        // Assemble the top bar: brand block (start), then the four
+        // nav pills in one box (start, 12px after the brand).
+        // Window controls stay the header bar's own end-side widgets.
+        {
+            let nav_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+            nav_box.set_margin_start(12);
+            nav_box.append(&library_btn_widget);
+            nav_box.append(&quickcopy_btn_widget);
+            nav_box.append(&settings_btn_widget);
+            nav_box.append(&updates_btn_widget);
+
+            let header_bar = adw::HeaderBar::new();
+            header_bar.set_show_title(false);
+            header_bar.pack_start(&brand_block_widget);
+            header_bar.pack_start(&nav_box);
+
+            widgets.app_toolbar.add_top_bar(&header_bar);
+        }
+
+        // Radio-group the header pills so exactly one page is active
         // (and assistive tech reports a single checked destination).
-        widgets.quickcopy_btn.set_group(Some(&widgets.library_btn));
-        widgets.settings_btn.set_group(Some(&widgets.library_btn));
-        widgets.updates_btn.set_group(Some(&widgets.library_btn));
+        quickcopy_btn_widget.set_group(Some(&library_btn_widget));
+        settings_btn_widget.set_group(Some(&library_btn_widget));
+        updates_btn_widget.set_group(Some(&library_btn_widget));
 
         model.nav_buttons = vec![
-            (Page::Library, widgets.library_btn.clone()),
-            (Page::QuickCopy, widgets.quickcopy_btn.clone()),
-            (Page::Settings, widgets.settings_btn.clone()),
-            (Page::Updates, widgets.updates_btn.clone()),
+            (Page::Library, library_btn_widget.clone()),
+            (Page::QuickCopy, quickcopy_btn_widget.clone()),
+            (Page::Settings, settings_btn_widget.clone()),
+            (Page::Updates, updates_btn_widget.clone()),
         ];
 
         // Window state restore + persistence wiring.
@@ -1092,7 +1063,7 @@ mod tests {
     }
 
     #[test]
-    fn four_destinations_in_sidebar_order() {
+    fn four_destinations_in_header_order() {
         assert_eq!(Page::ALL.len(), 4);
         assert_eq!(
             Page::ALL,
