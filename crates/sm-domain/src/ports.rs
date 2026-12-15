@@ -76,6 +76,8 @@ pub trait TaskRepo: Send + Sync {
 /// Installed skill packages and their skill links.
 pub trait PackageRepo: Send + Sync {
     fn insert_package(&self, package: &Package) -> DomainResult<()>;
+    /// Update name/source_url/version of an existing package row.
+    fn update_package(&self, package: &Package) -> DomainResult<()>;
     fn list_packages(&self) -> DomainResult<Vec<Package>>;
     fn delete_package(&self, id: PackageId) -> DomainResult<()>;
     fn set_package_skills(&self, id: PackageId, skills: &[SkillId]) -> DomainResult<()>;
@@ -90,6 +92,14 @@ pub trait CollectionRepo: Send + Sync {
     fn set_collection_projects(&self, id: CollectionId, projects: &[ProjectId])
     -> DomainResult<()>;
     fn collection_projects(&self, id: CollectionId) -> DomainResult<Vec<ProjectId>>;
+}
+
+/// Opening paths with the desktop's default handler / file manager.
+pub trait OpenerPort: Send + Sync {
+    /// Open the path with its default application (`xdg-open`).
+    fn open_path(&self, path: &Path) -> DomainResult<()>;
+    /// Reveal the path in the file manager (opens its parent folder).
+    fn reveal(&self, path: &Path) -> DomainResult<()>;
 }
 
 /// System clipboard (Wayland). Implementations must verify the write landed
