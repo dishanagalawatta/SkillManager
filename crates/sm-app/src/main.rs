@@ -110,8 +110,7 @@ fn run_gui(activate: Option<&str>) -> Result<()> {
             store.clone(),
             git.clone(),
             packages_root,
-            Arc::new(sm_platform::StdProcess::with_std_runner())
-                as Arc<dyn sm_domain::ProcessPort>,
+            Arc::new(sm_platform::StdProcess::with_std_runner()) as Arc<dyn sm_domain::ProcessPort>,
         )),
         Box::new(sm_ui::store_source::StoreSettingsSource::new(
             store.clone(),

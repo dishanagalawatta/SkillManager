@@ -96,6 +96,12 @@ pub trait CollectionRepo: Send + Sync {
     fn collection_projects(&self, id: CollectionId) -> DomainResult<Vec<ProjectId>>;
 }
 
+/// Running external tools (e.g. `npx`) on behalf of services.
+/// Returns captured stdout (tail-truncated by implementations on error paths).
+pub trait ProcessPort: Send + Sync {
+    fn run(&self, program: &str, args: &[&str], cwd: &Path) -> DomainResult<String>;
+}
+
 /// Opening paths with the desktop's default handler / file manager.
 pub trait OpenerPort: Send + Sync {
     /// Open the path with its default application (`xdg-open`).
