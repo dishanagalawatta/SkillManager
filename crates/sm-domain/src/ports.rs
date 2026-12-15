@@ -126,6 +126,28 @@ pub trait HotkeyPort: Send + Sync {
 /// Screenshot capture (portal-backed on Wayland).
 pub trait ScreenshotPort: Send + Sync {
     fn capture_full_png(&self) -> DomainResult<Vec<u8>>;
+    /// Capture with the compositor's interactive region UI where the
+    /// platform supports it (e.g. portal `interactive=true`); defaults
+    /// to a plain full-frame capture for adapters without one.
+    fn capture_interactive_png(&self) -> DomainResult<Vec<u8>> {
+        self.capture_full_png()
+    }
+}
+
+/// One text entry in the clipboard history (most recent first when listed).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClipboardEntry {
+    pub id: String,
+    pub text: String,
+    /// Unix seconds.
+    pub created_at: i64,
+}
+
+/// Bounded text clipboard history (oldest entries pruned by the store).
+pub trait ClipboardHistoryRepo: Send + Sync {
+    fn record_clipboard(&self, text: &str) -> DomainResult<()>;
+    fn clipboard_history(&self, limit: usize) -> DomainResult<Vec<ClipboardEntry>>;
+    fn clear_clipboard_history(&self) -> DomainResult<()>;
 }
 
 /// Desktop notifications.
