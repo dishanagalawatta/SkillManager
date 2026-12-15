@@ -4,9 +4,10 @@ use crate::Store;
 use crate::storage_err;
 use rusqlite::OptionalExtension;
 use sm_domain::{
-    Collection, CollectionId, CollectionRepo, Command, CommandId, CommandRepo, DomainError,
-    DomainResult, Package, PackageId, PackageRepo, Project, ProjectId, ProjectRepo, SettingsRepo,
-    SkillId, SkillMeta, SkillRepo, SkillUpsert, Task, TaskId, TaskRepo, UserSkillState,
+    ClipboardEntry, ClipboardHistoryRepo, Collection, CollectionId, CollectionRepo, Command,
+    CommandId, CommandRepo, DomainError, DomainResult, Package, PackageId, PackageRepo, Project,
+    ProjectId, ProjectRepo, SettingsRepo, SkillId, SkillMeta, SkillRepo, SkillUpsert, Task, TaskId,
+    TaskRepo, UserSkillState,
 };
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
@@ -776,6 +777,59 @@ impl CollectionRepo for Store {
     }
 }
 
+impl ClipboardHistoryRepo for Store {
+    fn record_clipboard(&self, text: &str) -> DomainResult<()> {
+        if text.is_empty() {
+            return Ok(());
+        }
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        conn.execute(
+            "INSERT INTO clipboard_history (id, text) VALUES (?1, ?2)",
+            rusqlite::params![uuid::Uuid::now_v7().to_string(), text],
+        )
+        .map_err(storage_err)?;
+        // Bound growth: keep only the newest 50 entries.
+        conn.execute(
+            "DELETE FROM clipboard_history WHERE id NOT IN (
+                 SELECT id FROM clipboard_history
+                 ORDER BY created_at DESC, rowid DESC LIMIT 50
+             )",
+            [],
+        )
+        .map_err(storage_err)?;
+        Ok(())
+    }
+
+    fn clipboard_history(&self, limit: usize) -> DomainResult<Vec<ClipboardEntry>> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, text, created_at FROM clipboard_history
+                 ORDER BY created_at DESC, rowid DESC LIMIT ?1",
+            )
+            .map_err(storage_err)?;
+        let mut rows = stmt
+            .query([i64::try_from(limit).unwrap_or(i64::MAX)])
+            .map_err(storage_err)?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().map_err(storage_err)? {
+            out.push(ClipboardEntry {
+                id: row.get(0).map_err(storage_err)?,
+                text: row.get(1).map_err(storage_err)?,
+                created_at: row.get(2).map_err(storage_err)?,
+            });
+        }
+        Ok(out)
+    }
+
+    fn clear_clipboard_history(&self) -> DomainResult<()> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        conn.execute("DELETE FROM clipboard_history", [])
+            .map_err(storage_err)?;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1268,5 +1322,22 @@ mod tests {
         assert!(store.skill_state(skill_id).unwrap().starred);
         // Tasks cascade with their project.
         assert!(store.tasks_for_project(project.id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn clipboard_history_order_prune_and_clear() {
+        let store = Store::open_in_memory().unwrap();
+        store.record_clipboard("").unwrap();
+        assert!(store.clipboard_history(10).unwrap().is_empty());
+        for i in 0..55 {
+            store.record_clipboard(&format!("entry-{i}")).unwrap();
+        }
+        let history = store.clipboard_history(100).unwrap();
+        assert_eq!(history.len(), 50, "pruned to newest 50");
+        assert_eq!(history[0].text, "entry-54");
+        assert_eq!(history[49].text, "entry-5");
+        assert_eq!(store.clipboard_history(2).unwrap().len(), 2);
+        store.clear_clipboard_history().unwrap();
+        assert!(store.clipboard_history(10).unwrap().is_empty());
     }
 }

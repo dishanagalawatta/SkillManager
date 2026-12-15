@@ -140,6 +140,23 @@ pub trait LibrarySource {
     /// snap dialog's project dropdown (path = save target), sorted
     /// by name. (The path element is required to write the snap.)
     fn project_options(&self) -> Vec<(String, String, String)>;
+
+    /// Display texts of one skill's stored annotations (see
+    /// [`annotation_texts`]). Unknown ids yield an empty list.
+    fn annotations_for(&self, id: &str) -> Vec<String>;
+
+    /// Append an annotation (trimmed, non-empty) to one skill,
+    /// preserving its starred/archived flags and the existing
+    /// annotations JSON shape (see the Store impl's rule).
+    fn add_annotation(&mut self, id: &str, text: &str) -> Result<(), String>;
+
+    /// Remove the annotation at DISPLAY index `index` (see
+    /// [`annotation_texts`]). Out-of-range indexes are an error.
+    fn remove_annotation(&mut self, id: &str, index: usize) -> Result<(), String>;
+
+    /// Record a successful text copy in the clipboard history
+    /// (best-effort; failures are swallowed by implementations).
+    fn record_history(&self, text: &str);
 }
 
 /// Inspector preview: strip leading YAML frontmatter (`---` fences)
@@ -372,6 +389,10 @@ pub struct InMemoryLibrarySource {
     /// rows carry names, not project ids — see `demo()`).
     collection_project_names: std::collections::BTreeMap<String, Vec<String>>,
     collection_filter: Option<String>,
+    /// Display-text annotations by row id (demo/test affordance).
+    annotations: std::collections::BTreeMap<String, Vec<String>>,
+    /// Texts passed to `record_history`, in order (test affordance).
+    recorded_copies: Mutex<Vec<String>>,
 }
 
 impl InMemoryLibrarySource {
@@ -383,7 +404,22 @@ impl InMemoryLibrarySource {
             collections: Vec::new(),
             collection_project_names: std::collections::BTreeMap::new(),
             collection_filter: None,
+            annotations: std::collections::BTreeMap::new(),
+            recorded_copies: Mutex::new(Vec::new()),
         }
+    }
+
+    /// Seed display annotations for `id` (test/dev affordance).
+    pub fn set_annotations_for(&mut self, id: &str, texts: Vec<String>) {
+        self.annotations.insert(id.to_string(), texts);
+    }
+
+    /// Every text recorded via `record_history`, in order.
+    pub fn recorded_copies(&self) -> Vec<String> {
+        self.recorded_copies
+            .lock()
+            .expect("recorded copies mutex poisoned")
+            .clone()
     }
 
     /// Seed the reference list returned for `id` (test/dev affordance).
@@ -416,6 +452,10 @@ impl InMemoryLibrarySource {
         source.references.insert(
             "code-review".to_string(),
             vec!["commit-messages".to_string()],
+        );
+        source.annotations.insert(
+            "pdf-processing".to_string(),
+            vec!["Check the merge order with legal.".to_string()],
         );
         source.collections = vec![CollectionRow::new("demo-favourites", "Favourites")];
         source
@@ -482,6 +522,43 @@ impl LibrarySource for InMemoryLibrarySource {
 
     fn project_options(&self) -> Vec<(String, String, String)> {
         demo_project_options()
+    }
+
+    fn annotations_for(&self, id: &str) -> Vec<String> {
+        self.annotations.get(id).cloned().unwrap_or_default()
+    }
+
+    fn add_annotation(&mut self, id: &str, text: &str) -> Result<(), String> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err("Annotation must not be empty.".to_string());
+        }
+        if !self.rows.iter().any(|row| row.id == id) {
+            return Err(format!("skill not found: {id}"));
+        }
+        self.annotations
+            .entry(id.to_string())
+            .or_default()
+            .push(text.to_string());
+        Ok(())
+    }
+
+    fn remove_annotation(&mut self, id: &str, index: usize) -> Result<(), String> {
+        let Some(texts) = self.annotations.get_mut(id) else {
+            return Err("annotation index out of range".to_string());
+        };
+        if index >= texts.len() {
+            return Err("annotation index out of range".to_string());
+        }
+        texts.remove(index);
+        Ok(())
+    }
+
+    fn record_history(&self, text: &str) {
+        self.recorded_copies
+            .lock()
+            .expect("recorded copies mutex poisoned")
+            .push(text.to_string());
     }
 }
 
@@ -622,6 +699,10 @@ pub trait SnapSource: Send + Sync {
     /// Capture the full screen as PNG bytes.
     fn capture_png(&self) -> Result<Vec<u8>, String>;
 
+    /// Capture a user-selected region (compositor interactive UI
+    /// where supported) as PNG bytes.
+    fn capture_region_png(&self) -> Result<Vec<u8>, String>;
+
     /// Paste into the currently focused window (platform-guarded).
     fn paste(&self) -> Result<(), String>;
 }
@@ -632,21 +713,37 @@ pub trait SnapSource: Send + Sync {
 #[derive(Debug)]
 pub struct FakeSnapSource {
     png: Vec<u8>,
+    region_png: Vec<u8>,
     capture_error: Option<String>,
+    region_error: Option<String>,
     paste_error: Option<String>,
     captures: Mutex<usize>,
+    region_captures: Mutex<usize>,
     pastes: Mutex<usize>,
 }
 
 impl FakeSnapSource {
     pub fn new(png: Vec<u8>) -> Self {
         Self {
+            region_png: png.clone(),
             png,
             capture_error: None,
+            region_error: None,
             paste_error: None,
             captures: Mutex::new(0),
+            region_captures: Mutex::new(0),
             pastes: Mutex::new(0),
         }
+    }
+
+    /// Region captures return distinct bytes (and can fail on their own).
+    pub fn with_region_png(mut self, png: Vec<u8>) -> Self {
+        self.region_png = png;
+        self
+    }
+
+    pub fn set_region_error(&mut self, message: &str) {
+        self.region_error = Some(message.to_string());
     }
 
     /// Every capture fails with `message` verbatim.
@@ -665,6 +762,13 @@ impl FakeSnapSource {
         *self.captures.lock().expect("FakeSnapSource mutex poisoned")
     }
 
+    pub fn region_capture_count(&self) -> usize {
+        *self
+            .region_captures
+            .lock()
+            .expect("FakeSnapSource mutex poisoned")
+    }
+
     pub fn paste_count(&self) -> usize {
         *self.pastes.lock().expect("FakeSnapSource mutex poisoned")
     }
@@ -676,6 +780,20 @@ impl SnapSource for FakeSnapSource {
         match &self.capture_error {
             Some(error) => Err(error.clone()),
             None => Ok(self.png.clone()),
+        }
+    }
+
+    fn capture_region_png(&self) -> Result<Vec<u8>, String> {
+        *self
+            .region_captures
+            .lock()
+            .expect("FakeSnapSource mutex poisoned") += 1;
+        if let Some(error) = &self.capture_error {
+            return Err(error.clone());
+        }
+        match &self.region_error {
+            Some(error) => Err(error.clone()),
+            None => Ok(self.region_png.clone()),
         }
     }
 
@@ -750,6 +868,87 @@ pub fn apply_redactions(bytes: &[u8], rects: &[(i32, i32, i32, i32)]) -> Result<
         }
     }
     encode_png(&image::DynamicImage::ImageRgba8(out))
+}
+
+/// Colour-isolation preview transform: pixels whose channels are
+/// ALL within `tolerance` of `target` stay unchanged; every other
+/// pixel is blended 75% toward its own grey value
+/// (`g = 0.299r + 0.587g + 0.114b`, `out = 25%·orig + 75%·grey`).
+/// Alpha is preserved. Pure (in-memory; `image` crate).
+pub fn isolate_color(bytes: &[u8], target: (u8, u8, u8), tolerance: u8) -> Result<Vec<u8>, String> {
+    let mut img = image::load_from_memory(bytes)
+        .map_err(|e| format!("could not decode image: {e}"))?
+        .to_rgba8();
+    let tol = i32::from(tolerance);
+    for pixel in img.pixels_mut() {
+        let [r, g, b, a] = pixel.0;
+        let within = (i32::from(r) - i32::from(target.0)).abs() <= tol
+            && (i32::from(g) - i32::from(target.1)).abs() <= tol
+            && (i32::from(b) - i32::from(target.2)).abs() <= tol;
+        if !within {
+            let grey = (0.299 * f64::from(r) + 0.587 * f64::from(g) + 0.114 * f64::from(b))
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            let blend = |orig: u8| (0.25 * f64::from(orig) + 0.75 * f64::from(grey)).round() as u8;
+            *pixel = image::Rgba([blend(r), blend(g), blend(b), a]);
+        }
+    }
+    encode_png(&image::DynamicImage::ImageRgba8(img))
+}
+
+/// Display text for one stored annotation value, if it has one:
+/// `String` -> itself (blank strings yield `None` — they are not
+/// displayable rows); `Object` -> its `"text"` string field, else
+/// `"label"`, else its compact JSON form; anything else -> compact
+/// JSON. Pure.
+fn annotation_item_text(item: &serde_json::Value) -> Option<String> {
+    match item {
+        serde_json::Value::String(text) => {
+            if text.trim().is_empty() {
+                None
+            } else {
+                Some(text.clone())
+            }
+        }
+        serde_json::Value::Object(map) => {
+            if let Some(text) = map.get("text").and_then(|v| v.as_str()) {
+                Some(text.to_string())
+            } else if let Some(label) = map.get("label").and_then(|v| v.as_str()) {
+                Some(label.to_string())
+            } else {
+                Some(item.to_string())
+            }
+        }
+        serde_json::Value::Null => None,
+        other => Some(other.to_string()),
+    }
+}
+
+/// Indices (into a JSON array) of the items that produce display
+/// rows, in order. Removal indexes the DISPLAY list, so it must map
+/// back through these indices. Pure.
+pub fn annotation_display_indices(value: &serde_json::Value) -> Vec<usize> {
+    match value {
+        serde_json::Value::Array(items) => items
+            .iter()
+            .enumerate()
+            .filter_map(|(index, item)| annotation_item_text(item).map(|_| index))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Display texts for a stored annotations JSON value. Rules:
+/// array -> per-item texts (see [`annotation_item_text`], blanks
+/// skipped); a bare object/string (legacy single-annotation shapes)
+/// -> its single text when displayable; anything else -> empty.
+/// Pure — the inspector renders exactly this list, and removal
+/// indexes it (via [`annotation_display_indices`]).
+pub fn annotation_texts(value: &serde_json::Value) -> Vec<String> {
+    match value {
+        serde_json::Value::Array(items) => items.iter().filter_map(annotation_item_text).collect(),
+        other => annotation_item_text(other).into_iter().collect(),
+    }
 }
 
 fn encode_png(img: &image::DynamicImage) -> Result<Vec<u8>, String> {
@@ -1498,6 +1697,92 @@ mod tests {
             fraction_rect_to_px((0.9, 0.9, 0.5, 0.5), 8, 4),
             (4, 2, 4, 2)
         );
+    }
+
+    #[test]
+    fn isolate_color_keeps_close_greys_the_rest() {
+        // 4x1: target, within tolerance, far colour, near-grey.
+        let mut img = image::RgbaImage::new(4, 1);
+        img.put_pixel(0, 0, image::Rgba([200, 40, 40, 255]));
+        img.put_pixel(1, 0, image::Rgba([190, 50, 55, 255]));
+        img.put_pixel(2, 0, image::Rgba([40, 40, 220, 255]));
+        img.put_pixel(3, 0, image::Rgba([90, 90, 90, 128]));
+        let mut bytes: Vec<u8> = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+
+        let isolated = isolate_color(&bytes, (200, 40, 40), 48).unwrap();
+        let decoded = image::load_from_memory(&isolated).unwrap().to_rgba8();
+        // Exact target unchanged; within-tolerance unchanged.
+        assert_eq!(decoded.get_pixel(0, 0).0, [200, 40, 40, 255]);
+        assert_eq!(decoded.get_pixel(1, 0).0, [190, 50, 55, 255]);
+        // Far pixel: 25% original + 75% grey(0.299*40+0.587*40+0.114*220 = 60.5 -> 61):
+        // r: .25*40+.75*61 = 55.75 -> 56; g same 56; b: .25*220+.75*61 = 100.75 -> 101.
+        assert_eq!(decoded.get_pixel(2, 0).0, [56, 56, 101, 255]);
+        // Grey pixel: grey value == itself, stays; alpha preserved.
+        assert_eq!(decoded.get_pixel(3, 0).0, [90, 90, 90, 128]);
+
+        assert!(isolate_color(b"junk", (0, 0, 0), 48).is_err());
+    }
+
+    #[test]
+    fn annotation_texts_shapes_and_display_indices() {
+        use serde_json::json;
+        // Array of objects/strings: text wins, label fallback, blanks skipped.
+        let value = json!([
+            {"text": "first", "created_at": 1},
+            "second",
+            {"label": "third"},
+            {"points": [1, 2]},
+            "",
+            42,
+            null
+        ]);
+        assert_eq!(
+            annotation_texts(&value),
+            ["first", "second", "third", "{\"points\":[1,2]}", "42"]
+        );
+        // Display indices map back to array positions (blank/null skipped).
+        assert_eq!(annotation_display_indices(&value), [0, 1, 2, 3, 5]);
+
+        // Legacy bare object / string shapes.
+        assert_eq!(annotation_texts(&json!({"text": "legacy"})), ["legacy"]);
+        assert_eq!(annotation_texts(&json!("bare string")), ["bare string"]);
+        assert_eq!(
+            annotation_texts(&json!({"points": []})),
+            ["{\"points\":[]}"]
+        );
+        assert_eq!(annotation_texts(&json!(null)), Vec::<String>::new());
+        assert_eq!(annotation_texts(&json!([])), Vec::<String>::new());
+        assert_eq!(
+            annotation_display_indices(&json!({"text": "x"})),
+            Vec::<usize>::new()
+        );
+    }
+
+    #[test]
+    fn fake_annotations_and_record_history() {
+        let mut source = InMemoryLibrarySource::demo();
+        assert_eq!(
+            source.annotations_for("pdf-processing"),
+            ["Check the merge order with legal."]
+        );
+        source
+            .add_annotation("pdf-processing", "  Second note  ")
+            .unwrap();
+        assert_eq!(source.annotations_for("pdf-processing")[1], "Second note");
+        assert!(source.add_annotation("pdf-processing", " ").is_err());
+        assert!(source.add_annotation("no-such", "x").is_err());
+        source.remove_annotation("pdf-processing", 0).unwrap();
+        assert_eq!(source.annotations_for("pdf-processing"), ["Second note"]);
+        assert!(source.remove_annotation("pdf-processing", 5).is_err());
+
+        source.record_history("/copied/path");
+        assert_eq!(source.recorded_copies(), ["/copied/path".to_string()]);
     }
 
     #[test]

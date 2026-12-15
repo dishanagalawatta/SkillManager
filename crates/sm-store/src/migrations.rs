@@ -1,7 +1,7 @@
 //! Ordered schema migrations. Append only — never edit a shipped migration,
 //! write the next one. `user_version` tracks the applied index (1-based).
 
-pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3];
+pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4];
 
 const V1: &str = r"
 CREATE TABLE projects (
@@ -119,6 +119,15 @@ ALTER TABLE skills ADD COLUMN tags TEXT NOT NULL DEFAULT '[]';
 
 const V3: &str = r"
 ALTER TABLE skills ADD COLUMN category TEXT NOT NULL DEFAULT '';
+";
+
+const V4: &str = r"
+CREATE TABLE clipboard_history (
+    id         TEXT PRIMARY KEY,
+    text       TEXT NOT NULL,
+    created_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+CREATE INDEX idx_clipboard_created ON clipboard_history(created_at DESC);
 ";
 
 #[cfg(test)]

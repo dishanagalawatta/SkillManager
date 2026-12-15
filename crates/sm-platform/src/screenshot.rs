@@ -21,9 +21,14 @@
 //! Errors: no session bus or portal-not-found/cancelled →
 //! [`DomainError::PlatformUnavailable`]; portal failures, unreadable
 //! result files, and empty captures → [`DomainError::Storage`].
-//! `interactive(false)` is requested per the sub-plan (permission-store
-//! pre-authorization gives the dialog-free path once granted; first use
-//! may still show the portal's own confirmation outside our control).
+//! Full-frame capture requests `interactive(false)` per the sub-plan
+//! (permission-store pre-authorization gives the dialog-free path
+//! once granted; first use may still show the portal's own
+//! confirmation outside our control). Interactive capture
+//! ([`ScreenshotPort::capture_interactive_png`]) passes
+//! `interactive(true)`, letting the portal offer its region-selection
+//! UI (parity P4). Both share one [`PortalScreenshot::capture`] core;
+//! only the ashpd request flag differs.
 
 use ashpd::desktop::ResponseError;
 use ashpd::desktop::screenshot::Screenshot;
@@ -54,6 +59,39 @@ impl PortalScreenshot {
     /// Substitute the env getter (tests).
     pub fn with_env(env: EnvGetter) -> Self {
         Self { env }
+    }
+
+    /// Shared capture core: session-bus guard → per-call runtime →
+    /// portal request (interactive or not) → PNG bytes. The
+    /// `interactive` flag is the *only* difference between the
+    /// full-frame and interactive trait entries.
+    fn capture(&self, interactive: bool) -> DomainResult<Vec<u8>> {
+        require_session_bus_with(&*self.env)?;
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .enable_time()
+            .build()
+            .map_err(|e| {
+                DomainError::Storage(format!(
+                    "failed to start runtime for portal screenshot: {e}"
+                ))
+            })?;
+        let path = runtime.block_on(capture_via_portal(interactive))?;
+
+        let bytes = std::fs::read(&path).map_err(|e| {
+            DomainError::Storage(format!(
+                "portal screenshot file {} could not be read: {e}",
+                path.display()
+            ))
+        })?;
+        if bytes.is_empty() {
+            return Err(DomainError::Storage(format!(
+                "portal returned an empty screenshot file at {}",
+                path.display()
+            )));
+        }
+        Ok(bytes)
     }
 }
 
@@ -92,9 +130,10 @@ pub fn screenshot_uri_to_path(uri: &str) -> DomainResult<PathBuf> {
     Ok(PathBuf::from(path))
 }
 
-async fn capture_via_portal() -> DomainResult<PathBuf> {
+async fn capture_via_portal(interactive: bool) -> DomainResult<PathBuf> {
+    // ashpd 0.11 builder: `.interactive(bool)` (Into<Option<bool>>).
     let request = Screenshot::request()
-        .interactive(false)
+        .interactive(interactive)
         .send()
         .await
         .map_err(map_portal_error)?;
@@ -106,33 +145,18 @@ async fn capture_via_portal() -> DomainResult<PathBuf> {
 }
 
 impl ScreenshotPort for PortalScreenshot {
+    /// Full-frame capture, dialog-free once pre-authorized
+    /// (`interactive(false)` — unchanged behaviour).
     fn capture_full_png(&self) -> DomainResult<Vec<u8>> {
-        require_session_bus_with(&*self.env)?;
+        self.capture(false)
+    }
 
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_io()
-            .enable_time()
-            .build()
-            .map_err(|e| {
-                DomainError::Storage(format!(
-                    "failed to start runtime for portal screenshot: {e}"
-                ))
-            })?;
-        let path = runtime.block_on(capture_via_portal())?;
-
-        let bytes = std::fs::read(&path).map_err(|e| {
-            DomainError::Storage(format!(
-                "portal screenshot file {} could not be read: {e}",
-                path.display()
-            ))
-        })?;
-        if bytes.is_empty() {
-            return Err(DomainError::Storage(format!(
-                "portal returned an empty screenshot file at {}",
-                path.display()
-            )));
-        }
-        Ok(bytes)
+    /// Interactive capture: the portal may show its region-selection
+    /// UI (`interactive(true)`, parity P4). Overrides the trait's
+    /// default (which delegates to full-frame) so the portal — not
+    /// us — owns the interaction.
+    fn capture_interactive_png(&self) -> DomainResult<Vec<u8>> {
+        self.capture(true)
     }
 }
 
@@ -145,6 +169,19 @@ mod tests {
     fn no_session_bus_fails_fast_without_runtime_or_portal() {
         let shot = PortalScreenshot::with_env(Arc::new(|_| None));
         let err = shot.capture_full_png().expect_err("no session bus");
+        assert!(matches!(err, DomainError::PlatformUnavailable(_)), "{err}");
+        assert!(
+            err.to_string().contains("DBUS_SESSION_BUS_ADDRESS"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn interactive_capture_without_session_bus_fails_fast() {
+        // Parity P4: the interactive entry point hits the same
+        // session-bus guard before any runtime/portal work.
+        let shot = PortalScreenshot::with_env(Arc::new(|_| None));
+        let err = shot.capture_interactive_png().expect_err("no session bus");
         assert!(matches!(err, DomainError::PlatformUnavailable(_)), "{err}");
         assert!(
             err.to_string().contains("DBUS_SESSION_BUS_ADDRESS"),
@@ -179,6 +216,27 @@ mod tests {
             return;
         }
         let bytes = shot.capture_full_png().expect("live portal screenshot");
+        assert!(!bytes.is_empty(), "empty screenshot bytes");
+        assert!(
+            bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+            "portal result is not a PNG ({} bytes)",
+            bytes.len()
+        );
+    }
+
+    /// Live interactive: summons the portal's region-selection UI.
+    /// Ignored — manual verification only (would block on a human
+    /// picking a region; never run unattended/in CI).
+    #[test]
+    #[ignore = "live: summons the interactive screenshot portal UI"]
+    fn live_portal_screenshot_interactive() {
+        let shot = PortalScreenshot::new();
+        if require_session_bus_with(&*crate::notify::real_env_getter()).is_err() {
+            return;
+        }
+        let bytes = shot
+            .capture_interactive_png()
+            .expect("live interactive portal screenshot");
         assert!(!bytes.is_empty(), "empty screenshot bytes");
         assert!(
             bytes.starts_with(b"\x89PNG\r\n\x1a\n"),

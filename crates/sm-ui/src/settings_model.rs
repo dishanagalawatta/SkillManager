@@ -75,6 +75,27 @@ pub fn app_version_string() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
 
+/// Normalise a skill-source path: trimmed, non-empty. Returns the
+/// trimmed path. Pure (existence/dedupe checks live in the impls).
+pub fn normalize_source_path(path: &str) -> Result<String, String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("Source path must not be empty.".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Insert `path` into `sources` unless an exact duplicate exists.
+/// Returns whether it was inserted. Pure.
+pub fn insert_source(sources: &mut Vec<String>, path: &str) -> bool {
+    if sources.iter().any(|existing| existing == path) {
+        false
+    } else {
+        sources.push(path.to_string());
+        true
+    }
+}
+
 /// Valid appearance values (persisted under the `appearance`
 /// setting): `system` (follow GNOME), `light`, `dark`. Pure.
 pub fn validate_appearance(value: &str) -> Result<(), String> {
@@ -352,6 +373,23 @@ pub trait SettingsSource {
     /// including the recent file-log tail when available.
     fn report_text(&self) -> String;
 
+    /// Projectless skill-source roots (folders scanned for skills
+    /// independently of projects), in insertion order.
+    fn sources(&self) -> Vec<String>;
+
+    /// Add a skill source: validate (non-empty, existing folder,
+    /// not an exact duplicate), persist, then index its skills
+    /// projectlessly. Returns the indexed count. If indexing
+    /// fails the source stays listed and `Err` says to use Rescan.
+    fn add_source(&mut self, path: &str) -> Result<usize, String>;
+
+    /// Remove a skill source (indexed skills stay in the
+    /// inventory). Unknown path -> error.
+    fn remove_source(&mut self, path: &str) -> Result<(), String>;
+
+    /// Re-index one source's skills. Returns the indexed count.
+    fn rescan_source(&self, path: &str) -> Result<usize, String>;
+
     /// All collections, in display order (sorted by name).
     fn collections(&self) -> Vec<crate::library_model::CollectionRow>;
 
@@ -404,6 +442,9 @@ pub struct InMemorySettingsSource {
     shortcuts: std::collections::BTreeMap<String, String>,
     accent: String,
     font_family: String,
+    sources: Vec<String>,
+    /// Scripted indexed counts per source path (demo/tests).
+    source_counts: std::collections::BTreeMap<String, usize>,
     /// Scripted update-check result for `check_for_update` (demo).
     update_check: Result<Option<String>, String>,
 }
@@ -428,6 +469,8 @@ impl InMemorySettingsSource {
             shortcuts: std::collections::BTreeMap::new(),
             accent: "system".to_string(),
             font_family: String::new(),
+            sources: Vec::new(),
+            source_counts: std::collections::BTreeMap::new(),
             update_check: Ok(None),
         }
     }
@@ -435,6 +478,11 @@ impl InMemorySettingsSource {
     /// Script the fake's update-check result (demo/tests).
     pub fn set_update_check(&mut self, result: Result<Option<String>, String>) {
         self.update_check = result;
+    }
+
+    /// Script the indexed count returned for one source path.
+    pub fn set_source_count(&mut self, path: &str, count: usize) {
+        self.source_counts.insert(path.to_string(), count);
     }
 
     /// The demo seed set used by dev runs until `sm-app` composes the
@@ -669,6 +717,38 @@ impl SettingsSource for InMemorySettingsSource {
             &self.diagnostics(),
             "2026-12-15T00:00:00Z  INFO demo log line\n",
         )
+    }
+
+    fn sources(&self) -> Vec<String> {
+        self.sources.clone()
+    }
+
+    fn add_source(&mut self, path: &str) -> Result<usize, String> {
+        let path = normalize_source_path(path)?;
+        if !std::path::Path::new(&path).is_dir() {
+            return Err(format!("source folder does not exist: {path}"));
+        }
+        if !insert_source(&mut self.sources, &path) {
+            return Err(format!("source already added: {path}"));
+        }
+        Ok(self.source_counts.get(&path).copied().unwrap_or(0))
+    }
+
+    fn remove_source(&mut self, path: &str) -> Result<(), String> {
+        let path = normalize_source_path(path)?;
+        let Some(index) = self.sources.iter().position(|s| s == &path) else {
+            return Err(format!("source not found: {path}"));
+        };
+        self.sources.remove(index);
+        Ok(())
+    }
+
+    fn rescan_source(&self, path: &str) -> Result<usize, String> {
+        let path = normalize_source_path(path)?;
+        if !self.sources.contains(&path) {
+            return Err(format!("source not found: {path}"));
+        }
+        Ok(self.source_counts.get(&path).copied().unwrap_or(0))
     }
 }
 
@@ -1046,5 +1126,48 @@ mod tests {
         let report = source.report_text();
         assert!(report.contains("Schema version: 0"));
         assert!(report.contains("demo log line"));
+    }
+
+    #[test]
+    fn in_memory_sources_add_dedupe_remove_rescan() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!("sm-ui-srcfake-{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir_str = dir.to_string_lossy().into_owned();
+
+        let mut source = InMemorySettingsSource::demo();
+        assert!(source.sources().is_empty());
+        assert!(source.add_source("  ").is_err());
+        assert!(source.add_source("/nonexistent-sm-ui-source").is_err());
+        assert!(source.sources().is_empty(), "failed adds persist nothing");
+
+        source.set_source_count(&dir_str, 3);
+        assert_eq!(source.add_source(&format!("  {dir_str}  ")).unwrap(), 3);
+        assert_eq!(source.sources(), std::slice::from_ref(&dir_str));
+        assert!(
+            source.add_source(&dir_str).is_err(),
+            "exact duplicate rejected"
+        );
+
+        assert_eq!(source.rescan_source(&dir_str).unwrap(), 3);
+        assert!(source.rescan_source("/elsewhere").is_err());
+
+        source.remove_source(&dir_str).unwrap();
+        assert!(source.sources().is_empty());
+        assert!(source.remove_source(&dir_str).is_err());
+        assert!(source.rescan_source(&dir_str).is_err());
+
+        // Pure helpers.
+        assert_eq!(normalize_source_path("  /x ").unwrap(), "/x");
+        assert!(normalize_source_path(" ").is_err());
+        let mut list = vec!["/a".to_string()];
+        assert!(!insert_source(&mut list, "/a"));
+        assert!(insert_source(&mut list, "/b"));
+        assert_eq!(list, ["/a".to_string(), "/b".to_string()]);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

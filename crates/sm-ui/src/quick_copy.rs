@@ -21,8 +21,8 @@ use sm_core::formats::ClientKind;
 
 use crate::commands_model::{CommandRow, CommandsSource};
 use crate::quick_copy_model::{
-    QuickCopySource, QuickProjectRow, QuickSkillRow, client_logo, copy_status_for, reference_for,
-    sync_overview_headline, sync_overview_text,
+    HistoryRow, QuickCopySource, QuickProjectRow, QuickSkillRow, client_logo, copy_status_for,
+    format_time, history_preview, reference_for, sync_overview_headline, sync_overview_text,
 };
 
 /// Decoded logo texture for a client, cached per client (embedded
@@ -115,6 +115,10 @@ pub enum QuickCopyMsg {
     DeployClicked,
     /// "Check all projects" — repo-wide sync overview.
     CheckAllClicked,
+    /// A clipboard-history row was clicked: copy its text again.
+    HistoryEntryClicked(String),
+    /// "Clear" under the clipboard history.
+    ClearHistoryClicked,
 }
 
 pub struct QuickCopy {
@@ -142,6 +146,8 @@ pub struct QuickCopy {
     command_skills_list: gtk4::ListBox,
     commands_dropdown: gtk4::DropDown,
     command_entry: gtk4::Entry,
+    history_list: gtk4::ListBox,
+    history_rows: Vec<HistoryRow>,
 }
 
 impl QuickCopy {
@@ -171,6 +177,11 @@ impl QuickCopy {
         let labels: Vec<String> = self.command_rows.iter().map(|c| c.name.clone()).collect();
         fill_dropdown(&self.commands_dropdown, &labels, self.selected_command);
         self.refresh_command_skills(sender);
+    }
+
+    fn refresh_history(&mut self, sender: &relm4::Sender<QuickCopyMsg>) {
+        self.history_rows = self.source.history(50);
+        fill_history(&self.history_list, &self.history_rows, sender);
     }
 
     fn refresh_command_skills(&mut self, sender: &relm4::Sender<QuickCopyMsg>) {
@@ -338,6 +349,69 @@ fn skill_row(skill: &QuickSkillRow, sender: &relm4::Sender<QuickCopyMsg>) -> gtk
     row
 }
 
+/// One clipboard-history row: flat button with time + first-line
+/// preview; clicking copies the full text again.
+fn history_row_widget(
+    row_data: &HistoryRow,
+    sender: &relm4::Sender<QuickCopyMsg>,
+) -> gtk4::ListBoxRow {
+    let button = gtk4::Button::new();
+    button.add_css_class("flat");
+    let content = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    content.set_margin_start(12);
+    content.set_margin_end(12);
+    content.set_margin_top(4);
+    content.set_margin_bottom(4);
+
+    let time_label = gtk4::Label::new(Some(&format_time(row_data.created_at)));
+    time_label.set_xalign(0.0);
+    time_label.add_css_class("sm-skill-detail");
+    content.append(&time_label);
+
+    let preview = history_preview(&row_data.text);
+    let preview_label = gtk4::Label::new(Some(&preview));
+    preview_label.set_xalign(0.0);
+    preview_label.set_hexpand(true);
+    preview_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    content.append(&preview_label);
+
+    button.set_child(Some(&content));
+    let accessible = format!("Copy again: {preview}");
+    button.set_tooltip_text(Some(&accessible));
+    button.update_property(&[gtk4::accessible::Property::Label(&accessible)]);
+    let text = row_data.text.clone();
+    let button_sender = sender.clone();
+    button.connect_clicked(move |_| {
+        button_sender.emit(QuickCopyMsg::HistoryEntryClicked(text.clone()));
+    });
+
+    let row = gtk4::ListBoxRow::new();
+    row.set_child(Some(&button));
+    row.set_focusable(true);
+    row
+}
+
+fn fill_history(list: &gtk4::ListBox, rows: &[HistoryRow], sender: &relm4::Sender<QuickCopyMsg>) {
+    while let Some(child) = list.first_child() {
+        list.remove(&child);
+    }
+    if rows.is_empty() {
+        let label = gtk4::Label::new(Some("No clipboard history yet."));
+        label.set_xalign(0.0);
+        label.set_margin_start(12);
+        label.set_margin_top(6);
+        label.set_margin_bottom(6);
+        label.add_css_class("sm-page-subtitle");
+        let row = gtk4::ListBoxRow::new();
+        row.set_child(Some(&label));
+        list.append(&row);
+        return;
+    }
+    for row_data in rows {
+        list.append(&history_row_widget(row_data, sender));
+    }
+}
+
 /// Replace the ListBox contents with `skills` (project switch).
 fn fill_skills_list(
     list: &gtk4::ListBox,
@@ -503,6 +577,28 @@ impl SimpleComponent for QuickCopy {
                     set_justify: gtk::Justification::Left,
                     set_selectable: true,
                     add_css_class: "sm-page-subtitle",
+                },
+            },
+
+            gtk::Separator {},
+
+            gtk::Label {
+                set_label: "Clipboard history",
+                set_xalign: 0.0,
+                add_css_class: "title-3",
+            },
+            gtk::ScrolledWindow {
+                set_max_content_height: 170,
+                set_propagate_natural_height: true,
+                #[local_ref]
+                history_box -> gtk::ListBox {}
+            },
+            gtk::Button {
+                set_label: "Clear history",
+                set_halign: gtk::Align::Start,
+                set_tooltip_text: Some("Forget every clipboard history entry"),
+                connect_clicked[sender] => move |_| {
+                    sender.input(QuickCopyMsg::ClearHistoryClicked);
                 },
             },
 
@@ -725,6 +821,12 @@ impl SimpleComponent for QuickCopy {
             pills_box_widget.append(&pill);
         }
 
+        // Clipboard history list (imperative rows; see fill_history).
+        let history_rows = init.source.history(50);
+        let history_box_widget = gtk4::ListBox::new();
+        history_box_widget.set_selection_mode(gtk4::SelectionMode::None);
+        fill_history(&history_box_widget, &history_rows, sender.input_sender());
+
         let model = QuickCopy {
             source: init.source,
             commands_source: init.commands,
@@ -745,8 +847,11 @@ impl SimpleComponent for QuickCopy {
             command_skills_list: command_skills_box_widget.clone(),
             commands_dropdown: commands_dropdown_widget.clone(),
             command_entry: command_entry_widget.clone(),
+            history_list: history_box_widget.clone(),
+            history_rows,
         };
 
+        let history_box = &history_box_widget;
         let project_dropdown = &project_dropdown_widget;
         let skills_box = &skills_box_widget;
         let pills_box = &pills_box_widget;
@@ -795,7 +900,11 @@ impl SimpleComponent for QuickCopy {
                 if let Some(skill) = self.skills.iter().find(|s| s.id == skill_id) {
                     let reference = reference_for(skill, self.client);
                     let result = self.source.copy(&reference);
+                    let succeeded = result.is_ok();
                     self.status = copy_status_for(&result, &reference);
+                    if succeeded {
+                        self.refresh_history(sender.input_sender());
+                    }
                     let _ = sender.output(QuickCopyOutput::Toast(self.status.clone()));
                 }
             }
@@ -915,6 +1024,18 @@ impl SimpleComponent for QuickCopy {
                 let summaries = self.source.sync_summaries();
                 self.sync_overview = sync_overview_text(&summaries);
                 self.status = sync_overview_headline(&summaries);
+                let _ = sender.output(QuickCopyOutput::Toast(self.status.clone()));
+            }
+            QuickCopyMsg::HistoryEntryClicked(text) => {
+                let result = self.source.copy_history_text(&text);
+                self.status = copy_status_for(&result, &history_preview(&text));
+                self.refresh_history(sender.input_sender());
+                let _ = sender.output(QuickCopyOutput::Toast(self.status.clone()));
+            }
+            QuickCopyMsg::ClearHistoryClicked => {
+                self.source.clear_history();
+                self.refresh_history(sender.input_sender());
+                self.status = "Clipboard history cleared.".to_string();
                 let _ = sender.output(QuickCopyOutput::Toast(self.status.clone()));
             }
         }

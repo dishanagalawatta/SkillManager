@@ -15,9 +15,9 @@
 | Multi-select + batch ops | GtkMultiSelection + batch bar (Star/Archive/Copy refs/Clear) | ✅ | — |
 | Sort options | Name/Path/Project sort dropdown (P2) | ✅ | — |
 | Inspector: metadata, preview, references | Metadata + markdown Contents + References list (P3) | ✅ | — |
-| Annotations (points/redactions editor) | Snap redaction editor (drag rects, black-fill) in P3; skill annotations editor still missing | 🟡 snap ✅ | P4 |
-| Reveal/open skill in editor/files | Reveal in Files via XdgOpener (P3) | ✅ reveal | — |
-| Compact/comfortable density setting | Fixed rows (font-family setting landed P3B) | 🟡 font ✅ | — |
+| Annotations (points/redactions editor) | Snap redaction editor (P3) + skill annotations editor in Inspector (P4) | ✅ | — |
+| Reveal/open skill in editor/files | Reveal in Files via XdgOpener (P3) | ✅ | — |
+| Compact/comfortable density setting | Fixed rows; font-family setting landed | 🟡 font ✅, density ❌ | P5 |
 
 ## QuickCopy, Commands, Deploy
 
@@ -26,7 +26,7 @@
 | Per-client reference formats (6 clients) | ✅ incl. brand logos | ✅ | — |
 | Project cycling | Project dropdown | ✅ | — |
 | Custom commands CRUD + carry dialog | Create/add-selected/remove (no edit/rename, no emoji/icon picker) | 🟡 | P2 (edit deferred P3) |
-| Temp copies / clipboard history | — | ❌ | P4 |
+| Temp copies / clipboard history | Clipboard history (text, newest 50, QuickCopy section) (P4); image history excluded | ✅ text | — |
 | Surgical git sync (stale per-repo diff) | Per-skill check/deploy + repo-wide Check-all overview (P3); pull still via Deploy | 🟡 | — |
 
 ## Packages & Updates
@@ -35,7 +35,7 @@
 |---|---|---|---|
 | Built-in catalog (7 git pkgs) | ✅ one-click installs (PR #53) | ✅ | — |
 | Install from URL / npx | Git URL only; npx unsupported | 🟡 | P3 |
-| Package edit (rename/source), version pinning | Edit dialog (name/URL via update_package) + per-package update check (P3B); dest-folder rename on edit still manual | 🟡 | — |
+| Package edit (rename/source), version pinning | Edit dialog + rename moves dest folder + per-package update check (P3B+P4) | ✅ | — |
 | Package update checks (fetch → newer?) | — | ❌ | P1 (`check_for_update` core exists, unwired) |
 | App release check + download/install | Real GitHub release check via sm-core app_update (P1+P2); download/install hand-off still placeholder | 🟡 check ✅ | — |
 | Orphan-install recovery | ✅ adoption (PR #57) | ✅ | — |
@@ -45,9 +45,9 @@
 | Feature (old) | Rust today | Status | Batch |
 |---|---|---|---|
 | Capture (portal), save to project, copy, paste | ✅ full-frame flow | ✅ | — |
-| Region selection overlay | Full-frame portal capture + in-dialog crop editor (P3B); compositor region pick still portal-dependent | 🟡 crop ✅ | — |
-| PII redaction editor (points/blur) | Drag-rectangle black-fill redaction in snap dialog (P3B) | ✅ | — |
-| Image inspector (colour isolation/pixel) | — | ❌ | P4 |
+| Region selection overlay | Capture region… via portal interactive capture + in-dialog crop (P4) | ✅ | — |
+| PII redaction editor (points/blur) | Drag-rectangle black-fill redaction + pixel-pick colour isolation preview (P4) | ✅ | — |
+| Image inspector (colour isolation/pixel) | Click-to-pick pixel (#RRGGBB/RGB + swatch) + isolate-colour preview (P4) | ✅ | — |
 
 ## Settings, Tasks, Diagnostics
 
@@ -55,7 +55,7 @@
 |---|---|---|---|
 | Projects CRUD + rescan | ✅ + indexing | ✅ | — |
 | Collections CRUD/assign | ✅ | ✅ | — |
-| Sources management (skill roots ≠ projects) | Projects double as sources (unchanged) | 🟡 | P4 |
+| Sources management (skill roots ≠ projects) | Distinct skill sources: add/rescan/remove, projectless indexing, watcher roots include sources (P4) | ✅ | — |
 | Shortcuts editor (rebindable) | Rebindable editor with capture + reset, persisted (P3B) | ✅ | — |
 | Appearance: theme toggle, fonts, accent | System/Light/Dark + accent picker (CSS override) + font-family entry (P3B) | ✅ | — |
 | Window state persistence | Size/maximized/last-page persisted via settings (P2) | ✅ | — |
