@@ -13,7 +13,9 @@
 //! `sm_platform::hotkeys::detect_global_shortcuts_portal` and passes
 //! the boolean in. Everything here is pure/headless-testable.
 
-use sm_domain::Project;
+use std::sync::Mutex;
+
+use sm_domain::{DomainResult, HotkeyEvent, HotkeyPort, Project};
 
 /// One project row in the Settings "Projects" list.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -132,13 +134,55 @@ pub fn default_shortcut(action: &str) -> Option<&'static str> {
 /// Parseability against GTK is checked by the shell at startup
 /// (invalid stored triggers fall back to the default there). Pure.
 pub fn validate_shortcut_assignment(action: &str, trigger: &str) -> Result<(), String> {
-    if default_shortcut(action).is_none() {
+    if default_shortcut(action).is_none() && default_global_hotkey(action).is_none() {
         return Err(format!("unknown shortcut action: {action}"));
     }
     if trigger.trim().is_empty() {
         return Err("shortcut trigger must not be empty".to_string());
     }
     Ok(())
+}
+
+/// System-wide (portal) hotkey actions: `(action_key, label,
+/// default_trigger)`. Registered with the platform `HotkeyPort` at
+/// startup; NOT part of the in-app `GtkShortcutController`. Action
+/// keys double as their settings keys (`hotkey_snap`, …).
+pub const GLOBAL_HOTKEY_ACTIONS: [(&str, &str, &str); 3] = [
+    (
+        "hotkey_snap",
+        "Snap screenshot (system-wide)",
+        "Ctrl+Shift+S",
+    ),
+    (
+        "hotkey_library",
+        "Go to Library (system-wide)",
+        "Ctrl+Alt+L",
+    ),
+    (
+        "hotkey_quickcopy",
+        "Go to QuickCopy (system-wide)",
+        "Ctrl+Alt+Q",
+    ),
+];
+
+/// Portal registration id for a global-hotkey action key
+/// (`hotkey_snap` -> `"snap"` — the id activations arrive under).
+/// Pure.
+pub fn global_hotkey_id(action: &str) -> Option<&'static str> {
+    match action {
+        "hotkey_snap" => Some("snap"),
+        "hotkey_library" => Some("library"),
+        "hotkey_quickcopy" => Some("quickcopy"),
+        _ => None,
+    }
+}
+
+/// Default trigger for a global-hotkey action, if known. Pure.
+pub fn default_global_hotkey(action: &str) -> Option<&'static str> {
+    GLOBAL_HOTKEY_ACTIONS
+        .iter()
+        .find(|(key, _, _)| *key == action)
+        .map(|(_, _, trigger)| *trigger)
 }
 
 /// Human label for a stored trigger string (`"<Alt>2"` -> `"Alt+2"`,
@@ -356,6 +400,23 @@ pub trait SettingsSource {
     /// Restore every action's default trigger.
     fn reset_shortcuts(&mut self);
 
+    /// Persisted system-wide hotkey trigger for `action`
+    /// (`hotkey_snap`/`hotkey_library`/`hotkey_quickcopy`; stored
+    /// value or the [`GLOBAL_HOTKEY_ACTIONS`] default; unknown
+    /// action -> empty).
+    fn global_hotkey(&self, action: &str) -> String;
+
+    /// Persist a system-wide hotkey trigger (validated like
+    /// in-app shortcuts). Applies on next launch (portal
+    /// registration happens at shell init).
+    fn set_global_hotkey(&mut self, action: &str, trigger: &str) -> Result<(), String>;
+
+    /// Compact Library rows (density setting, default off).
+    fn compact_rows(&self) -> bool;
+
+    /// Persist the compact-rows setting.
+    fn set_compact_rows(&mut self, compact: bool) -> Result<(), String>;
+
     /// Persisted accent: `system` (default) or a name from
     /// [`ACCENT_NAMES`].
     fn accent(&self) -> String;
@@ -443,10 +504,14 @@ pub struct InMemorySettingsSource {
     accent: String,
     font_family: String,
     sources: Vec<String>,
+    global_hotkeys: std::collections::BTreeMap<String, String>,
+    compact_rows: bool,
     /// Scripted indexed counts per source path (demo/tests).
     source_counts: std::collections::BTreeMap<String, usize>,
     /// Scripted update-check result for `check_for_update` (demo).
     update_check: Result<Option<String>, String>,
+    /// Scripted download result for `download_update` (demo).
+    download_result: Result<String, String>,
 }
 
 impl InMemorySettingsSource {
@@ -470,9 +535,17 @@ impl InMemorySettingsSource {
             accent: "system".to_string(),
             font_family: String::new(),
             sources: Vec::new(),
+            global_hotkeys: std::collections::BTreeMap::new(),
+            compact_rows: false,
             source_counts: std::collections::BTreeMap::new(),
             update_check: Ok(None),
+            download_result: Err("update download not yet wired (demo)".to_string()),
         }
+    }
+
+    /// Script the fake's download result (demo/tests).
+    pub fn set_download_result(&mut self, result: Result<String, String>) {
+        self.download_result = result;
     }
 
     /// Script the fake's update-check result (demo/tests).
@@ -691,6 +764,32 @@ impl SettingsSource for InMemorySettingsSource {
 
     fn reset_shortcuts(&mut self) {
         self.shortcuts.clear();
+        self.global_hotkeys.clear();
+    }
+
+    fn global_hotkey(&self, action: &str) -> String {
+        match self.global_hotkeys.get(action) {
+            Some(stored) if !stored.trim().is_empty() => stored.clone(),
+            _ => default_global_hotkey(action)
+                .unwrap_or_default()
+                .to_string(),
+        }
+    }
+
+    fn set_global_hotkey(&mut self, action: &str, trigger: &str) -> Result<(), String> {
+        validate_shortcut_assignment(action, trigger)?;
+        self.global_hotkeys
+            .insert(action.to_string(), trigger.trim().to_string());
+        Ok(())
+    }
+
+    fn compact_rows(&self) -> bool {
+        self.compact_rows
+    }
+
+    fn set_compact_rows(&mut self, compact: bool) -> Result<(), String> {
+        self.compact_rows = compact;
+        Ok(())
     }
 
     fn accent(&self) -> String {
@@ -752,6 +851,79 @@ impl SettingsSource for InMemorySettingsSource {
     }
 }
 
+/// Recording [`HotkeyPort`] fake for tests/dev (never touches the
+/// portal). `available` scripts `is_available`; registrations are
+/// recorded; `push_event` queues an activation for `drain_events`.
+#[derive(Debug)]
+pub struct FakeHotkeyPort {
+    available: bool,
+    registered: Mutex<Vec<(String, String)>>,
+    events: Mutex<Vec<HotkeyEvent>>,
+    fail_register_with: Option<String>,
+}
+
+impl FakeHotkeyPort {
+    pub fn new(available: bool) -> Self {
+        Self {
+            available,
+            registered: Mutex::new(Vec::new()),
+            events: Mutex::new(Vec::new()),
+            fail_register_with: None,
+        }
+    }
+
+    pub fn failing(message: &str) -> Self {
+        Self {
+            available: true,
+            fail_register_with: Some(message.to_string()),
+            ..Self::new(true)
+        }
+    }
+
+    pub fn registered(&self) -> Vec<(String, String)> {
+        self.registered
+            .lock()
+            .expect("hotkey fake mutex poisoned")
+            .clone()
+    }
+
+    pub fn push_event(&self, id: &str) {
+        self.events
+            .lock()
+            .expect("hotkey fake mutex poisoned")
+            .push(HotkeyEvent { id: id.to_string() });
+    }
+}
+
+impl HotkeyPort for FakeHotkeyPort {
+    fn is_available(&self) -> bool {
+        self.available
+    }
+
+    fn register(&self, id: &str, sequence: &str) -> DomainResult<()> {
+        if let Some(message) = &self.fail_register_with {
+            return Err(sm_domain::DomainError::PlatformUnavailable(message.clone()));
+        }
+        self.registered
+            .lock()
+            .expect("hotkey fake mutex poisoned")
+            .push((id.to_string(), sequence.to_string()));
+        Ok(())
+    }
+
+    fn unregister(&self, id: &str) -> DomainResult<()> {
+        self.registered
+            .lock()
+            .expect("hotkey fake mutex poisoned")
+            .retain(|(registered_id, _)| registered_id != id);
+        Ok(())
+    }
+
+    fn drain_events(&self) -> Vec<HotkeyEvent> {
+        std::mem::take(&mut *self.events.lock().expect("hotkey fake mutex poisoned"))
+    }
+}
+
 /// The demo fake also satisfies the Updates page's tiny trait.
 impl crate::updates::UpdatesSource for InMemorySettingsSource {
     fn app_version(&self) -> String {
@@ -760,6 +932,10 @@ impl crate::updates::UpdatesSource for InMemorySettingsSource {
 
     fn check_for_update(&self) -> Result<Option<String>, String> {
         self.update_check.clone()
+    }
+
+    fn download_update(&self) -> Result<String, String> {
+        self.download_result.clone()
     }
 }
 
@@ -1169,5 +1345,64 @@ mod tests {
         assert_eq!(list, ["/a".to_string(), "/b".to_string()]);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn global_hotkey_defaults_ids_and_fake_roundtrip() {
+        assert_eq!(default_global_hotkey("hotkey_snap"), Some("Ctrl+Shift+S"));
+        assert_eq!(default_global_hotkey("hotkey_library"), Some("Ctrl+Alt+L"));
+        assert_eq!(
+            default_global_hotkey("hotkey_quickcopy"),
+            Some("Ctrl+Alt+Q")
+        );
+        assert_eq!(default_global_hotkey("library"), None);
+        assert_eq!(global_hotkey_id("hotkey_snap"), Some("snap"));
+        assert_eq!(global_hotkey_id("hotkey_library"), Some("library"));
+        assert_eq!(global_hotkey_id("hotkey_quickcopy"), Some("quickcopy"));
+        assert_eq!(global_hotkey_id("snap"), None);
+
+        let mut source = InMemorySettingsSource::demo();
+        assert_eq!(source.global_hotkey("hotkey_snap"), "Ctrl+Shift+S");
+        assert_eq!(source.global_hotkey("bogus"), "");
+        source
+            .set_global_hotkey("hotkey_snap", "<Control><Shift>s")
+            .unwrap();
+        assert_eq!(source.global_hotkey("hotkey_snap"), "<Control><Shift>s");
+        assert!(source.set_global_hotkey("hotkey_snap", " ").is_err());
+        assert!(source.set_global_hotkey("bogus", "<Alt>1").is_err());
+        assert_eq!(source.global_hotkey("hotkey_snap"), "<Control><Shift>s");
+
+        assert!(!source.compact_rows());
+        source.set_compact_rows(true).unwrap();
+        assert!(source.compact_rows());
+        source.set_compact_rows(false).unwrap();
+        assert!(!source.compact_rows());
+    }
+
+    #[test]
+    fn fake_hotkey_port_records_and_drains() {
+        let port = FakeHotkeyPort::new(true);
+        assert!(port.is_available());
+        port.register("snap", "Ctrl+Shift+S").unwrap();
+        port.register("library", "Ctrl+Alt+L").unwrap();
+        assert_eq!(
+            port.registered(),
+            [
+                ("snap".to_string(), "Ctrl+Shift+S".to_string()),
+                ("library".to_string(), "Ctrl+Alt+L".to_string()),
+            ]
+        );
+        port.push_event("snap");
+        port.push_event("quickcopy");
+        let drained = port.drain_events();
+        assert_eq!(drained.len(), 2);
+        assert_eq!(drained[0].id, "snap");
+        assert_eq!(drained[1].id, "quickcopy");
+        assert!(port.drain_events().is_empty(), "drain empties the queue");
+
+        let unavailable = FakeHotkeyPort::new(false);
+        assert!(!unavailable.is_available());
+        let failing = FakeHotkeyPort::failing("portal unavailable");
+        assert!(failing.register("snap", "Ctrl+Shift+S").is_err());
     }
 }

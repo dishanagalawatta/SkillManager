@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use sm_domain::{ClipboardPort, DomainResult, GitPort, PastePort, ScreenshotPort};
 use sm_ui::library_model::{FakeClipboard, FakeOpener};
+use sm_ui::settings_model::FakeHotkeyPort;
 use sm_ui::{InitialAction, WatcherInit, store_source};
 
 /// Minimal git stub: package installs become empty templates.
@@ -28,6 +29,9 @@ impl GitPort for StubGit {
     fn fetch(&self, _repo: &std::path::Path) -> DomainResult<()> {
         Ok(())
     }
+    fn pull(&self, _repo: &std::path::Path) -> DomainResult<()> {
+        Ok(())
+    }
     fn changed_files(&self, _repo: &std::path::Path) -> DomainResult<Vec<PathBuf>> {
         Ok(Vec::new())
     }
@@ -40,6 +44,14 @@ impl ScreenshotPort for StubScreenshot {
         // dialog's crop/redact editor can be exercised headlessly;
         // the real portal is unavailable in the smoke container.
         Ok(include_bytes!("snap-fixture.png").to_vec())
+    }
+}
+
+/// Process stub: npx installs plant nothing (smoke only needs the wiring).
+struct StubProcess;
+impl sm_domain::ProcessPort for StubProcess {
+    fn run(&self, _program: &str, _args: &[&str], _cwd: &std::path::Path) -> DomainResult<String> {
+        Ok(String::new())
     }
 }
 
@@ -57,6 +69,7 @@ fn main() {
     let clipboard: Arc<dyn ClipboardPort> = Arc::new(FakeClipboard::new());
     let portal_available = false;
     let packages_root = data_dir.join("skill-manager").join("packages");
+    let stub_git: Arc<dyn GitPort> = Arc::new(StubGit);
     let snap = Arc::new(store_source::StoreSnapSource::new(
         Arc::new(StubScreenshot),
         Arc::new(StubPaste),
@@ -67,6 +80,7 @@ fn main() {
         Box::new(store_source::StoreQuickCopySource::new(
             store.clone(),
             clipboard.clone(),
+            stub_git.clone(),
         )),
         Box::new(store_source::StoreSettingsSource::new(
             store.clone(),
@@ -80,8 +94,9 @@ fn main() {
         Box::new(store_source::StoreCommandsSource::new(store.clone())),
         Box::new(store_source::StorePackagesSource::new(
             store.clone(),
-            Arc::new(StubGit),
+            stub_git,
             packages_root,
+            Arc::new(StubProcess),
         )),
         Box::new(store_source::StoreSettingsSource::new(
             store.clone(),
@@ -89,6 +104,7 @@ fn main() {
         )),
         Some(WatcherInit { roots: vec![] }),
         Arc::new(FakeOpener::new()),
+        Arc::new(FakeHotkeyPort::new(true)),
         snap,
         // Dev-only: SMOKE_INITIAL=library|quickcopy|settings|updates|snap
         // picks the opening page for container screenshot runs.

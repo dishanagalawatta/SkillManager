@@ -296,7 +296,10 @@ pub const HEADER_ID_PREFIX: &str = "__header__:";
 /// Insert category header rows: stable-sort by (category, name) and
 /// emit a `__header__:<category>` row before each category run
 /// (empty category labels as "Uncategorised"). Pure.
-pub fn grouped_rows(rows: &[LibraryRow]) -> Vec<LibraryRow> {
+pub fn grouped_rows(
+    rows: &[LibraryRow],
+    collapsed: &std::collections::HashSet<String>,
+) -> Vec<LibraryRow> {
     // Sort by display label ("" -> "Uncategorised", which sorts last
     // alphabetically among typical category names).
     fn display_category(row: &LibraryRow) -> String {
@@ -335,9 +338,14 @@ pub fn grouped_rows(rows: &[LibraryRow]) -> Vec<LibraryRow> {
                 category: category.clone(),
                 project_id: None,
             });
-            current = Some(category);
+            current = Some(category.clone());
         }
-        out.push(row);
+        // Collapsed categories keep their header row but hide their
+        // skills (session-only collapse state, keyed by display
+        // category name).
+        if !collapsed.contains(&category) {
+            out.push(row);
+        }
     }
     out
 }
@@ -1575,7 +1583,7 @@ mod tests {
     #[test]
     fn grouped_rows_inserts_category_headers() {
         let rows = filter_fixture();
-        let grouped = grouped_rows(&rows);
+        let grouped = grouped_rows(&rows, &std::collections::HashSet::new());
         let ids: Vec<&str> = grouped.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(
             ids,
@@ -1593,7 +1601,35 @@ mod tests {
         assert_eq!(grouped[0].name, "Data");
         assert_eq!(grouped[2].name, "Engineering");
         assert_eq!(grouped[5].name, "Uncategorised");
-        assert!(grouped_rows(&[]).is_empty());
+        assert!(grouped_rows(&[], &std::collections::HashSet::new()).is_empty());
+    }
+
+    #[test]
+    fn grouped_rows_collapsed_categories_hide_skills_keep_headers() {
+        let rows = filter_fixture();
+        let collapsed: std::collections::HashSet<String> =
+            ["Engineering".to_string(), "Uncategorised".to_string()]
+                .into_iter()
+                .collect();
+        let grouped = grouped_rows(&rows, &collapsed);
+        let ids: Vec<&str> = grouped.iter().map(|r| r.id.as_str()).collect();
+        // Data header + beta remain; Engineering/Uncategorised headers remain, skills hidden.
+        assert_eq!(
+            ids,
+            [
+                "__header__:Data",
+                "b",
+                "__header__:Engineering",
+                "__header__:Uncategorised"
+            ]
+        );
+
+        // Unknown collapsed names change nothing.
+        let none: std::collections::HashSet<String> = ["Nope".to_string()].into_iter().collect();
+        assert_eq!(
+            grouped_rows(&rows, &none).len(),
+            grouped_rows(&rows, &std::collections::HashSet::new()).len()
+        );
     }
 
     #[test]

@@ -17,7 +17,7 @@
 
 use gtk4::prelude::*;
 use relm4::prelude::*;
-use sm_domain::CatalogPackage;
+use sm_domain::{CatalogPackage, OpenerPort};
 
 /// Just enough for the version line + release check.
 pub trait UpdatesSource {
@@ -26,6 +26,50 @@ pub trait UpdatesSource {
     /// Check for a newer release: `Ok(Some(tag))` = update available,
     /// `Ok(None)` = up to date, `Err` = check failed (verbatim).
     fn check_for_update(&self) -> Result<Option<String>, String>;
+
+    /// Download the newer release's installer asset (verified
+    /// against SHA256SUMS by the Store impl). Returns the downloaded
+    /// file NAME (not a path).
+    fn download_update(&self) -> Result<String, String>;
+}
+
+/// Status text for a download attempt. Pure.
+pub fn download_status(result: &Result<String, String>) -> String {
+    match result {
+        Ok(name) => format!("Downloaded {name} — open it from Downloads to install"),
+        Err(error) => short_error(error),
+    }
+}
+
+/// Whether an installed package came from npx (its `source_url` is
+/// the `npx:<spec>` form). Such packages have no git clone, so
+/// Check/Pull do not apply. Pure.
+pub fn is_npx_package(source_url: &str) -> bool {
+    source_url.starts_with("npx:")
+}
+
+/// Validate an npx package spec (`owner/repo`): exactly one `/`,
+/// both parts non-empty, chars `[A-Za-z0-9._-]`, no `..` anywhere.
+/// Returns `(owner, repo)`. Pure.
+pub fn validate_npx_spec(spec: &str) -> Result<(String, String), String> {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() {
+        return Err("npx spec must not be empty".to_string());
+    }
+    let parts: Vec<&str> = trimmed.split('/').collect();
+    if parts.len() != 2 || parts.iter().any(|part| part.is_empty()) {
+        return Err("npx spec must look like owner/repo".to_string());
+    }
+    for part in &parts {
+        if part.contains("..")
+            || !part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        {
+            return Err(format!("invalid npx spec part: {part}"));
+        }
+    }
+    Ok((parts[0].to_string(), parts[1].to_string()))
 }
 
 /// Status-line text for a check result. Pure.
@@ -117,6 +161,14 @@ pub trait PackagesSource {
     /// text (`"Up to date (<short>)"`, `"Update available: a → b"`,
     /// or a shortened error).
     fn check_update(&self, id: &str) -> Result<String, String>;
+
+    /// Git-pull the package's clone: returns friendly status text
+    /// (`"Updated aaa → bbb"` / `"Already up to date (…)"`).
+    fn pull_package(&mut self, id: &str) -> Result<String, String>;
+
+    /// Install via `npx skills add <spec> --all`: returns the
+    /// indexed skill count. `spec` is `owner/repo`.
+    fn install_npx(&mut self, spec: &str) -> Result<usize, String>;
 }
 
 /// Validate package-edit input: trimmed non-empty name + URL.
@@ -186,26 +238,69 @@ pub fn is_installed(catalog_url: &str, installed: &[PackageRow]) -> bool {
 
 /// DEMO ONLY — in-memory [`PackagesSource`] fake for tests/dev.
 /// `install` registers one demo package with one skill.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct FakePackagesSource {
     packages: Vec<PackageRow>,
     next_id: usize,
     /// Scripted per-package check results (demo/tests).
     check_results: std::collections::BTreeMap<String, Result<String, String>>,
+    /// Scripted per-package pull results (demo/tests).
+    pull_results: std::collections::BTreeMap<String, Result<String, String>>,
+    /// Package ids passed to `pull_package`, in order.
+    pulls: Vec<String>,
+    /// Specs passed to `install_npx`, in order.
+    npx_calls: Vec<String>,
+    /// Scripted npx outcome (demo/tests): Ok(count) or verbatim error.
+    npx_result: Result<usize, String>,
     /// Package id -> on-disk folder name (sanitized display name at
     /// install; mirrors the Store impl's dest derivation so rename
     /// collisions can be tested without a filesystem).
     folders: std::collections::BTreeMap<String, String>,
 }
 
+impl Default for FakePackagesSource {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl FakePackagesSource {
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            packages: Vec::new(),
+            next_id: 0,
+            check_results: std::collections::BTreeMap::new(),
+            pull_results: std::collections::BTreeMap::new(),
+            pulls: Vec::new(),
+            npx_calls: Vec::new(),
+            npx_result: Ok(1),
+            folders: std::collections::BTreeMap::new(),
+        }
     }
 
     /// Script the `check_update` result for one package id.
     pub fn set_check_result(&mut self, id: &str, result: Result<String, String>) {
         self.check_results.insert(id.to_string(), result);
+    }
+
+    /// Script the `install_npx` outcome (count or verbatim error).
+    pub fn set_npx_result(&mut self, result: Result<usize, String>) {
+        self.npx_result = result;
+    }
+
+    /// Every spec passed to `install_npx`, in order.
+    pub fn npx_calls(&self) -> &[String] {
+        &self.npx_calls
+    }
+
+    /// Script the `pull_package` result for one package id.
+    pub fn set_pull_result(&mut self, id: &str, result: Result<String, String>) {
+        self.pull_results.insert(id.to_string(), result);
+    }
+
+    /// Every package id passed to `pull_package`, in order.
+    pub fn pulls(&self) -> &[String] {
+        &self.pulls
     }
 
     /// The on-disk folder name tracked for a package, if installed.
@@ -298,12 +393,51 @@ impl PackagesSource for FakePackagesSource {
             None => Err(format!("package not found: {id}")),
         }
     }
+
+    fn pull_package(&mut self, id: &str) -> Result<String, String> {
+        self.pulls.push(id.to_string());
+        if let Some(scripted) = self.pull_results.get(id) {
+            return scripted.clone();
+        }
+        match self.packages.iter().find(|p| p.id == id) {
+            Some(package) => Ok(format!(
+                "Already up to date ({})",
+                package.version.as_deref().unwrap_or("demo")
+            )),
+            None => Err(format!("package not found: {id}")),
+        }
+    }
+
+    fn install_npx(&mut self, spec: &str) -> Result<usize, String> {
+        let (owner, repo) = validate_npx_spec(spec)?;
+        let spec = format!("{owner}/{repo}");
+        self.npx_calls.push(spec.clone());
+        let count = self.npx_result.clone()?;
+        let source_url = format!("npx:{spec}");
+        if self.packages.iter().any(|p| p.source_url == source_url) {
+            return Err(format!("{repo} is already installed."));
+        }
+        self.next_id += 1;
+        let id = format!("demo-package-{}", self.next_id);
+        let folder = sm_core::packages::sanitize_package_name(&format!("{owner}-{repo}"))
+            .unwrap_or_else(|_| format!("{owner}-{repo}"));
+        self.folders.insert(id.clone(), folder);
+        self.packages.push(PackageRow {
+            id,
+            name: repo,
+            version: None,
+            skill_count: count,
+            source_url,
+        });
+        Ok(count)
+    }
 }
 
 /// Initialisation payload: version + packages sources.
 pub struct UpdatesInit {
     pub source: Box<dyn UpdatesSource>,
     pub packages: Box<dyn PackagesSource>,
+    pub opener: std::sync::Arc<dyn OpenerPort>,
 }
 
 #[derive(Debug)]
@@ -319,6 +453,13 @@ pub enum UpdatesMsg {
     EditPackage(String),
     /// Edit-dialog Save: (package_id, name, url).
     PackageEditSave(String, String, String),
+    /// Per-package "Pull" clicked.
+    PullPackage(String),
+    /// "Install via npx" clicked (spec read from the entry).
+    InstallNpxClicked,
+    /// "Download <tag>" clicked (shown only when a newer release
+    /// is known from the last check).
+    DownloadClicked,
 }
 
 /// Transient feedback forwarded to the shell's toast overlay.
@@ -335,12 +476,19 @@ pub struct Updates {
     package_rows: Vec<PackageRow>,
     packages_list: gtk4::ListBox,
     package_entry: gtk4::Entry,
+    npx_entry: gtk4::Entry,
     /// Catalog entries in display order (featured first, stable).
     catalog_entries: Vec<CatalogPackage>,
     catalog_list: gtk4::ListBox,
     /// Open edit-dialog window + its error label (closed on save).
     edit_window: Option<gtk4::Window>,
     edit_status: Option<gtk4::Label>,
+    opener: std::sync::Arc<dyn OpenerPort>,
+    /// Tag of the newer release found by the last check, if any
+    /// (drives the Download button's visibility).
+    update_tag: Option<String>,
+    /// Watched Download-button label (kept in step with update_tag).
+    download_text: String,
 }
 
 impl Updates {
@@ -478,8 +626,30 @@ fn package_row_widget(
     text_box.append(&name_label);
     text_box.append(&detail_label);
 
+    let is_npx = is_npx_package(&package.source_url);
+    let pull_button = gtk4::Button::new();
+    pull_button.set_label("Pull");
+    pull_button.set_sensitive(!is_npx);
+    if is_npx {
+        pull_button.set_tooltip_text(Some("npx packages have no git clone to pull"));
+    }
+    pull_button.set_valign(gtk4::Align::Center);
+    let pull_accessible = format!("Pull latest changes for {}", package.name);
+    pull_button.set_tooltip_text(Some(&pull_accessible));
+    pull_button.update_property(&[gtk4::accessible::Property::Label(&pull_accessible)]);
+    let pull_id = package.id.clone();
+    let pull_sender = sender.clone();
+    pull_button.connect_clicked(move |_| {
+        pull_sender.emit(UpdatesMsg::PullPackage(pull_id.clone()));
+    });
+    content.append(&pull_button);
+
     let check_button = gtk4::Button::new();
     check_button.set_label("Check");
+    check_button.set_sensitive(!is_npx);
+    if is_npx {
+        check_button.set_tooltip_text(Some("npx packages have no git remote to check"));
+    }
     check_button.set_valign(gtk4::Align::Center);
     let check_accessible = format!("Check for updates to {}", package.name);
     check_button.set_tooltip_text(Some(&check_accessible));
@@ -679,6 +849,25 @@ impl SimpleComponent for Updates {
                         set_transition_type: gtk::RevealerTransitionType::SlideUp,
                         set_transition_duration: 200,
                         #[watch]
+                        set_reveal_child: model.update_tag.is_some(),
+
+                        #[wrap(Some)]
+                        set_child = &gtk::Button {
+                            #[watch]
+                            set_label: &model.download_text,
+                            set_halign: gtk::Align::Center,
+                            add_css_class: "suggested-action",
+                            set_tooltip_text: Some("Download the installer (open it from Downloads to install)"),
+                            connect_clicked[sender] => move |_| {
+                                sender.input(UpdatesMsg::DownloadClicked);
+                            },
+                        },
+                    },
+
+                    gtk::Revealer {
+                        set_transition_type: gtk::RevealerTransitionType::SlideUp,
+                        set_transition_duration: 200,
+                        #[watch]
                         set_reveal_child: !model.status.is_empty(),
 
                         #[wrap(Some)]
@@ -709,6 +898,17 @@ impl SimpleComponent for Updates {
                         package_entry -> gtk::Entry {},
                         #[local_ref]
                         install_box -> gtk::Box {},
+                    },
+
+                    gtk::Box {
+                        set_orientation: gtk::Orientation::Horizontal,
+                        set_spacing: 8,
+                        set_halign: gtk::Align::Center,
+
+                        #[local_ref]
+                        npx_entry -> gtk::Entry {},
+                        #[local_ref]
+                        npx_install_box -> gtk::Box {},
                     },
 
                     #[local_ref]
@@ -758,6 +958,24 @@ impl SimpleComponent for Updates {
         });
         install_box_widget.append(&install_button);
 
+        // npx install row: freeform spec entry + imperative button.
+        let npx_entry_widget = gtk4::Entry::new();
+        npx_entry_widget.set_placeholder_text(Some("npx spec, e.g. vercel-labs/skills"));
+        npx_entry_widget.set_size_request(280, -1);
+        npx_entry_widget.update_property(&[gtk4::accessible::Property::Label("npx package spec")]);
+        npx_entry_widget.set_tooltip_text(Some("Runs: npx skills add <spec> --all"));
+        let npx_install_box_widget = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+        {
+            let npx_button = gtk4::Button::new();
+            npx_button.set_label("Install via npx");
+            npx_button.set_tooltip_text(Some("Install the npx skill package at this spec"));
+            let npx_sender = sender.input_sender().clone();
+            npx_button.connect_clicked(move |_| {
+                npx_sender.emit(UpdatesMsg::InstallNpxClicked);
+            });
+            npx_install_box_widget.append(&npx_button);
+        }
+
         let packages_box_widget = gtk4::ListBox::new();
         packages_box_widget.set_selection_mode(gtk4::SelectionMode::None);
         fill_packages(&packages_box_widget, &package_rows, sender.input_sender());
@@ -780,13 +998,19 @@ impl SimpleComponent for Updates {
             package_rows,
             packages_list: packages_box_widget.clone(),
             package_entry: package_entry_widget.clone(),
+            npx_entry: npx_entry_widget.clone(),
             catalog_entries,
             catalog_list: catalog_box_widget.clone(),
             edit_window: None,
             edit_status: None,
+            opener: init.opener,
+            update_tag: None,
+            download_text: "Download update".to_string(),
         };
 
         let package_entry = &package_entry_widget;
+        let npx_entry = &npx_entry_widget;
+        let npx_install_box = &npx_install_box_widget;
         let install_box = &install_box_widget;
         let packages_box = &packages_box_widget;
         let catalog_box = &catalog_box_widget;
@@ -798,7 +1022,45 @@ impl SimpleComponent for Updates {
     fn update(&mut self, msg: Self::Input, sender: ComponentSender<Self>) {
         match msg {
             UpdatesMsg::CheckClicked => {
-                self.status = update_check_status(&self.source.check_for_update());
+                let result = self.source.check_for_update();
+                self.update_tag = result.clone().ok().flatten();
+                self.download_text = match &self.update_tag {
+                    Some(tag) => format!("Download {tag}"),
+                    None => "Download update".to_string(),
+                };
+                self.status = update_check_status(&result);
+            }
+            UpdatesMsg::PullPackage(id) => {
+                self.status = match self.packages.pull_package(&id) {
+                    Ok(text) => text,
+                    Err(error) => error,
+                };
+                let _ = sender.output(UpdatesOutput::Toast(self.status.clone()));
+            }
+            UpdatesMsg::InstallNpxClicked => {
+                let spec = self.npx_entry.text().to_string();
+                match self.packages.install_npx(&spec) {
+                    Ok(count) => {
+                        self.npx_entry.set_text("");
+                        self.status = format!("Installed via npx ({count} skills).");
+                        self.refresh_packages(sender.input_sender());
+                    }
+                    Err(error) => self.status = error,
+                }
+                let _ = sender.output(UpdatesOutput::Toast(self.status.clone()));
+            }
+            UpdatesMsg::DownloadClicked => {
+                // NOTE: download_update is synchronous (trait design);
+                // a large asset stalls the UI thread for its duration
+                // — accepted v1 limitation shared with other sources.
+                let result = self.source.download_update();
+                self.status = download_status(&result);
+                if let Ok(name) = &result
+                    && let Some(dir) = dirs::download_dir()
+                {
+                    let _ = self.opener.reveal(&dir.join(name));
+                }
+                let _ = sender.output(UpdatesOutput::Toast(self.status.clone()));
             }
             UpdatesMsg::InstallPackage(url) => {
                 match self.packages.install(&url, None) {
@@ -1101,6 +1363,98 @@ mod tests {
         source.set_check_result(&id, Err("fetch failed".to_string()));
         assert_eq!(source.check_update(&id).unwrap_err(), "fetch failed");
         assert!(source.check_update("missing").is_err());
+    }
+
+    #[test]
+    fn download_status_and_fake_pull() {
+        assert_eq!(
+            download_status(&Ok("skill-manager_2.0.0_amd64.deb".to_string())),
+            "Downloaded skill-manager_2.0.0_amd64.deb — open it from Downloads to install"
+        );
+        assert_eq!(
+            download_status(&Err("update download not yet wired".to_string())),
+            "update download not yet wired"
+        );
+
+        let mut source = FakePackagesSource::new();
+        source
+            .install("https://example.invalid/my-pkg.git", None)
+            .unwrap();
+        let id = source.packages()[0].id.clone();
+        assert_eq!(
+            source.pull_package(&id).unwrap(),
+            "Already up to date (0.0.0-demo)"
+        );
+        assert_eq!(source.pulls(), std::slice::from_ref(&id));
+        source.set_pull_result(&id, Ok("Updated aaa1111 → bbb2222".to_string()));
+        assert_eq!(
+            source.pull_package(&id).unwrap(),
+            "Updated aaa1111 → bbb2222"
+        );
+        assert!(source.pull_package("missing").is_err());
+    }
+
+    #[test]
+    fn validate_npx_spec_matrix() {
+        assert_eq!(
+            validate_npx_spec("vercel-labs/skills").unwrap(),
+            ("vercel-labs".to_string(), "skills".to_string())
+        );
+        assert_eq!(
+            validate_npx_spec("  owner.name/my_repo-1 ").unwrap(),
+            ("owner.name".to_string(), "my_repo-1".to_string())
+        );
+        for bad in [
+            "",
+            "   ",
+            "noslash",
+            "a/b/c",
+            "/repo",
+            "owner/",
+            "a b/c",
+            "owner/re po",
+            "../evil",
+            "owner/../x",
+            "a..b/c",
+            "own er/repo",
+            "owner/repo!",
+            "öwner/repo",
+        ] {
+            assert!(validate_npx_spec(bad).is_err(), "must reject: {bad:?}");
+        }
+        assert!(is_npx_package("npx:vercel-labs/skills"));
+        assert!(!is_npx_package("https://github.com/x/y.git"));
+        assert!(!is_npx_package(""));
+    }
+
+    #[test]
+    fn fake_install_npx_records_and_registers() {
+        let mut source = FakePackagesSource::new();
+        assert_eq!(source.install_npx("vercel-labs/skills").unwrap(), 1);
+        assert_eq!(source.npx_calls(), ["vercel-labs/skills".to_string()]);
+        let packages = source.packages();
+        assert_eq!(packages[0].name, "skills");
+        assert_eq!(packages[0].source_url, "npx:vercel-labs/skills");
+        assert_eq!(packages[0].version, None);
+        let id = packages[0].id.clone();
+        assert_eq!(source.folder_of(&id), Some("vercel-labs-skills"));
+
+        // Already-installed guard by exact source_url.
+        assert!(source.install_npx("vercel-labs/skills").is_err());
+        // Invalid spec rejected before recording a call result row.
+        assert!(source.install_npx("bad spec").is_err());
+        assert_eq!(source.packages().len(), 1);
+
+        // Scripted count + scripted error.
+        source.set_npx_result(Ok(3));
+        assert_eq!(source.install_npx("other/pkg").unwrap(), 3);
+        source.set_npx_result(Err(
+            "npx not found — install Node.js to use npx packages".to_string()
+        ));
+        assert_eq!(
+            source.install_npx("third/pkg").unwrap_err(),
+            "npx not found — install Node.js to use npx packages"
+        );
     }
 
     fn catalog_entry(id: &'static str, featured: bool) -> CatalogPackage {

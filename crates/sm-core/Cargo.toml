@@ -21,6 +21,8 @@ ureq = { version = "3", features = ["rustls"] }
 # Filesystem watching for the watcher module (inotify on Linux via the
 # RecommendedWatcher backend).
 notify = "8"
+# SHA-256 verification of downloaded release assets (app_update module).
+sha2 = "0.11"
 
 [lints]
 workspace = true

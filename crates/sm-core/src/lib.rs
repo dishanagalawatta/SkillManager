@@ -21,7 +21,9 @@ pub mod tasks;
 pub mod watcher;
 
 pub use app_update::{
-    AppUpdateError, ReleaseInfo, check_latest_release, is_newer, parse_latest_release,
+    AppUpdateError, ReleaseAsset, ReleaseInfo, asset_for_install_type, check_latest_release,
+    download_asset, fetch_sha256sums, is_newer, parse_latest_release, parse_sha256sums,
+    verify_sha256,
 };
 pub use commands::{merge_order, plan_carry};
 pub use copier::{CopyError, CopyMode, deploy_skill, remove_deployed, skills_dir_for_project};
@@ -33,7 +35,7 @@ pub use formats::{ClientKind, format_reference};
 pub use git_sync::{SyncAction, SyncEntry, SyncError, fnv1a_file, plan_surgical_sync};
 pub use packages::{
     InstallPlan, InstalledPackage, PackageError, PackageSource, UpdateCheck, check_for_update,
-    install_package, install_plan, sanitize_package_name,
+    install_package, install_plan, pull_package, sanitize_package_name,
 };
 pub use parsing::{
     FrontmatterError, ParsedSkill, SkillExtractionError, SkillFrontmatter, parse_skill_markdown,

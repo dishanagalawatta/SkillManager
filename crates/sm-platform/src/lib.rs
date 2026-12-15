@@ -14,10 +14,13 @@
 //!   (`SM_ALLOW_INJECTION=1` opt-in; test/offscreen markers refuse).
 //! * [`paste`] — `YdotoolPaste`: guarded `ydotool key` Ctrl+V with an
 //!   explicit press/release sequence.
+//! * [`process`] — `StdProcess`: `ProcessPort` over a `CommandRunner`
+//!   (captured stdout, explicit cwd; e.g. `npx` installs).
 //! * [`hotkeys`] — GlobalShortcuts portal detection from `*.portal`
-//!   files + `UnavailableHotkeyPort` with the GNOME custom-shortcut
-//!   fallback explanation. The real ashpd session impl is Phase-7 work
-//!   (needs the planned trait amendment — see that module's docs).
+//!   files, `UnavailableHotkeyPort` with the GNOME custom-shortcut
+//!   fallback explanation, and `AshpdHotkeyPort`: the live ashpd
+//!   session on a dedicated thread (debounced wholesale binds,
+//!   `drain_events` activation polling).
 //! * [`git`] — `StdGit`: `GitPort` over `CommandRunner` (rev-parse,
 //!   status/porcelain parsing, clone, fetch).
 //! * [`secrets`] — `KeyringSecrets`: `SecretPort` via keyring v3's
@@ -42,6 +45,7 @@ pub mod input_guard;
 pub mod notify;
 pub mod opener;
 pub mod paste;
+pub mod process;
 pub mod screenshot;
 pub mod secrets;
 
@@ -55,8 +59,8 @@ pub use command::{
 };
 pub use git::{GIT, StdGit, parse_porcelain_status};
 pub use hotkeys::{
-    DEFAULT_PORTALS_DIR, GLOBAL_SHORTCUTS_INTERFACE, UnavailableHotkeyPort, default_portals_dir,
-    detect_global_shortcuts_portal,
+    AshpdHotkeyPort, DEFAULT_PORTALS_DIR, GLOBAL_SHORTCUTS_INTERFACE, UnavailableHotkeyPort,
+    default_portals_dir, detect_global_shortcuts_portal,
 };
 pub use input_guard::{
     ALLOW_INJECTION_ENV, TEST_MODE_ENV, injection_allowed, injection_allowed_with_env,
@@ -68,6 +72,7 @@ pub use paste::{
     CTRL_V_SEQUENCE, InjectionGuard, KEY_CTRL, KEY_V, YdotoolHealth, YdotoolPaste,
     ydotool_daemon_health, ydotool_socket_path,
 };
+pub use process::StdProcess;
 pub use screenshot::{PortalScreenshot, screenshot_uri_to_path};
 pub use secrets::KeyringSecrets;
 

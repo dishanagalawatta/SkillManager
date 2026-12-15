@@ -75,6 +75,11 @@ fn run_gui(activate: Option<&str>) -> Result<()> {
         &sm_platform::hotkeys::default_portals_dir(),
     );
     let git: Arc<dyn sm_domain::GitPort> = Arc::new(sm_platform::StdGit::with_std_runner());
+    let hotkeys: Arc<dyn sm_domain::HotkeyPort> = if portal_available {
+        Arc::new(sm_platform::AshpdHotkeyPort::new())
+    } else {
+        Arc::new(sm_platform::UnavailableHotkeyPort)
+    };
     let packages_root = match data_db_path()?.parent() {
         Some(parent) => parent.join("packages"),
         None => PathBuf::from("packages"),
@@ -89,6 +94,7 @@ fn run_gui(activate: Option<&str>) -> Result<()> {
         Box::new(sm_ui::store_source::StoreQuickCopySource::new(
             store.clone(),
             clipboard.clone(),
+            git.clone(),
         )),
         Box::new(sm_ui::store_source::StoreSettingsSource::new(
             store.clone(),
@@ -102,8 +108,10 @@ fn run_gui(activate: Option<&str>) -> Result<()> {
         Box::new(sm_ui::store_source::StoreCommandsSource::new(store.clone())),
         Box::new(sm_ui::store_source::StorePackagesSource::new(
             store.clone(),
-            git,
+            git.clone(),
             packages_root,
+            Arc::new(sm_platform::StdProcess::with_std_runner())
+                as Arc<dyn sm_domain::ProcessPort>,
         )),
         Box::new(sm_ui::store_source::StoreSettingsSource::new(
             store.clone(),
@@ -114,6 +122,7 @@ fn run_gui(activate: Option<&str>) -> Result<()> {
         Some(sm_ui::WatcherInit { roots: vec![] }),
         std::sync::Arc::new(sm_platform::XdgOpener::with_std_runner())
             as std::sync::Arc<dyn sm_domain::OpenerPort>,
+        hotkeys,
         snap,
         match activate {
             Some("quickcopy" | "quick-copy") => sm_ui::InitialAction::QuickCopy,

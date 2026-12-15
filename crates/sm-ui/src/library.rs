@@ -26,8 +26,8 @@
 //! the injected `ClipboardPort` and reports the outcome in the
 //! inspector status line.
 
-use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -51,6 +51,8 @@ pub struct LibraryInit {
     pub source: Box<dyn LibrarySource>,
     pub clipboard: Arc<dyn ClipboardPort>,
     pub snap: Arc<dyn SnapSource>,
+    /// Initial compact-rows density (persisted setting).
+    pub compact_rows: bool,
     /// Opens/reveals skill files in the desktop file manager.
     pub opener: Arc<dyn OpenerPort>,
 }
@@ -74,6 +76,10 @@ pub enum LibraryMsg {
     BatchClear,
     /// Inspector "Reveal in Files" clicked.
     RevealInFiles,
+    /// Density changed in Settings (compact rows on/off).
+    SetCompactRows(bool),
+    /// Category header activated: toggle its collapse (session-only).
+    ToggleCategory(String),
     /// Inspector "Add" annotation clicked (reads the entry).
     AddAnnotationClicked,
     /// One annotation row's Remove clicked (display index).
@@ -516,6 +522,12 @@ pub struct Library {
     /// Inspector annotations list + entry (imperative, refilled by
     /// `sync_inspector`); sender kept for the refill.
     annotations_list: gtk4::ListBox,
+    list_view: gtk4::ListView,
+    compact_rows: bool,
+    compact_cell: Rc<Cell<bool>>,
+    /// Collapsed category display names (shared with the factory
+    /// bind for chevron state; session-only, not persisted).
+    collapsed_categories: Rc<RefCell<HashSet<String>>>,
     annotation_entry: gtk4::Entry,
     input_sender: relm4::Sender<LibraryMsg>,
     copy_status: String,
@@ -672,7 +684,7 @@ impl Library {
             let rows = self.rows.borrow();
             let filtered = apply_library_filters(&rows, &self.query, &self.filter);
             if self.filter.group_by_category {
-                grouped_rows(&filtered)
+                grouped_rows(&filtered, &self.collapsed_categories.borrow())
             } else {
                 filtered
             }
@@ -1600,6 +1612,8 @@ fn labelled_toggle(
 /// this path against the 24.04 headers.
 fn build_list_view(
     rows: Rc<RefCell<Vec<LibraryRow>>>,
+    collapsed: Rc<RefCell<HashSet<String>>>,
+    compact: Rc<Cell<bool>>,
     display: &[LibraryRow],
 ) -> (gtk4::ListView, gtk4::MultiSelection, gtk4::gio::ListStore) {
     let store = gtk4::gio::ListStore::new::<gtk4::StringObject>();
@@ -1615,6 +1629,7 @@ fn build_list_view(
             .expect("factory item is a GtkListItem");
 
         let row_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        row_box.add_css_class("sk-row");
         row_box.set_margin_start(12);
         row_box.set_margin_end(12);
         row_box.set_margin_top(10);
@@ -1658,6 +1673,12 @@ fn build_list_view(
 
         text_box.append(&name_label);
         text_box.append(&detail_label);
+        // Collapse chevron (headers only; hidden on skill binds).
+        let chevron = gtk4::Image::from_icon_name("pan-down-symbolic");
+        chevron.set_visible(false);
+        chevron.set_valign(gtk4::Align::Center);
+        chevron.set_accessible_role(gtk4::AccessibleRole::Presentation);
+        row_box.append(&chevron);
         row_box.append(&tile);
         row_box.append(&text_box);
         row_box.append(&star);
@@ -1683,9 +1704,22 @@ fn build_list_view(
         else {
             return;
         };
-        // Child order (see setup): [icon tile, text box, star image].
-        let Some(tile) = row_box
+        // Density (compact setting): imperative margins/size-request
+        // are set per bind from the shared flag (CSS alone loses to
+        // programmatic margins), so toggling + rebuild rebinds visibly.
+        let compact_now = compact.get();
+        row_box.set_margin_top(if compact_now { 2 } else { 10 });
+        row_box.set_margin_bottom(if compact_now { 2 } else { 10 });
+
+        // Child order (see setup): [chevron, icon tile, text box, star image].
+        let Some(chevron) = row_box
             .first_child()
+            .and_then(|child| child.downcast::<gtk4::Image>().ok())
+        else {
+            return;
+        };
+        let Some(tile) = chevron
+            .next_sibling()
             .and_then(|child| child.downcast::<gtk4::Box>().ok())
         else {
             return;
@@ -1722,6 +1756,12 @@ fn build_list_view(
         // left an empty pale tile square on headers).
         if let DisplayRowKind::Header = row_kind(&id) {
             let header_name = id.strip_prefix(HEADER_ID_PREFIX).unwrap_or("");
+            chevron.set_visible(true);
+            chevron.set_icon_name(Some(if collapsed.borrow().contains(header_name) {
+                "pan-end-symbolic"
+            } else {
+                "pan-down-symbolic"
+            }));
             name_label.set_text(header_name);
             detail_label.set_text("");
             star.set_visible(false);
@@ -1742,6 +1782,11 @@ fn build_list_view(
         let Some(row) = rows.borrow().iter().find(|r| r.id == id).cloned() else {
             return;
         };
+        chevron.set_visible(false);
+        tile.set_size_request(
+            if compact_now { 28 } else { 36 },
+            if compact_now { 28 } else { 36 },
+        );
         tile.set_visible(true);
         if let Some(tile_icon) = tile
             .first_child()
@@ -2232,7 +2277,18 @@ impl SimpleComponent for Library {
         );
 
         let rows = Rc::new(RefCell::new(initial_rows));
-        let (list_view, selection, store) = build_list_view(rows.clone(), &filtered_rows);
+        let collapsed_categories: Rc<RefCell<HashSet<String>>> =
+            Rc::new(RefCell::new(HashSet::new()));
+        let compact_cell: Rc<Cell<bool>> = Rc::new(Cell::new(init.compact_rows));
+        let (list_view, selection, store) = build_list_view(
+            rows.clone(),
+            Rc::clone(&collapsed_categories),
+            Rc::clone(&compact_cell),
+            &filtered_rows,
+        );
+        if init.compact_rows {
+            list_view.add_css_class("sm-compact");
+        }
 
         // Collections filter dropdown: index 0 = "All collections".
         let collections = init.source.collections();
@@ -2435,6 +2491,10 @@ impl SimpleComponent for Library {
             inspector_references: initial_references,
             inspector_annotations: initial_annotations,
             annotations_list: annotations_list_widget.clone(),
+            list_view: list_view.clone(),
+            compact_rows: init.compact_rows,
+            compact_cell: Rc::clone(&compact_cell),
+            collapsed_categories: Rc::clone(&collapsed_categories),
             annotation_entry: annotation_entry_widget.clone(),
             input_sender: sender.input_sender().clone(),
             copy_status: String::new(),
@@ -2473,6 +2533,27 @@ impl SimpleComponent for Library {
                 }
                 selection_sender.emit(LibraryMsg::SelectionChanged(ids));
             });
+
+        // Row activation (Enter/Space/double-click): category headers
+        // toggle their collapse; skill rows keep selection behaviour.
+        {
+            let activated_sender = sender.input_sender().clone();
+            model
+                .list_view
+                .connect_activate(move |list_view, position| {
+                    let Some(id) = list_view
+                        .model()
+                        .and_then(|list_model| list_model.item(position))
+                        .and_then(|item| item.downcast::<gtk4::StringObject>().ok())
+                        .map(|id_object| id_object.string().to_string())
+                    else {
+                        return;
+                    };
+                    if let Some(category) = id.strip_prefix(HEADER_ID_PREFIX) {
+                        activated_sender.emit(LibraryMsg::ToggleCategory(category.to_string()));
+                    }
+                });
+        }
 
         // Imperative decorative widgets (icon tiles) handed to the
         // view via #[local_ref] — avoids view! icon-name plumbing.
@@ -2659,6 +2740,30 @@ impl SimpleComponent for Library {
                     }
                     self.sync_inspector(true);
                 }
+            }
+            LibraryMsg::SetCompactRows(compact) => {
+                self.compact_rows = compact;
+                self.compact_cell.set(compact);
+                if compact {
+                    self.list_view.add_css_class("sm-compact");
+                } else {
+                    self.list_view.remove_css_class("sm-compact");
+                }
+                // Rebind visible rows so the per-bind margins/tile
+                // sizes follow the new density immediately.
+                self.rebuild_store();
+                self.sync_inspector(true);
+            }
+            LibraryMsg::ToggleCategory(category) => {
+                {
+                    let mut collapsed = self.collapsed_categories.borrow_mut();
+                    if !collapsed.remove(&category) {
+                        collapsed.insert(category);
+                    }
+                }
+                self.copy_status.clear();
+                self.rebuild_store();
+                self.sync_inspector(true);
             }
             LibraryMsg::StarToggled(starred) => self.set_starred(starred),
             LibraryMsg::ArchiveToggled(archived) => self.set_archived(archived),

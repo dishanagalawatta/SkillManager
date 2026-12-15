@@ -201,6 +201,14 @@ impl GitPort for StdGit {
         Ok(())
     }
 
+    fn pull(&self, repo: &Path) -> DomainResult<()> {
+        // --ff-only: never merge, never rebase — a diverged repo is a
+        // loud error the caller surfaces, not a surprise merge commit.
+        let args = self.in_repo_args(repo, &["pull", "--ff-only"])?;
+        self.run_git_ok(args, "pull")?;
+        Ok(())
+    }
+
     fn changed_files(&self, repo: &Path) -> DomainResult<Vec<PathBuf>> {
         let args = self.in_repo_args(repo, &["status", "--porcelain"])?;
         let out = self.run_git_ok(args, "status")?;
@@ -398,6 +406,28 @@ mod tests {
             fake.calls_for(GIT)[0].args,
             vec!["-C", REPO, "fetch", "--quiet"]
         );
+    }
+
+    #[test]
+    fn pull_checks_args_and_failure_is_storage_with_stderr_tail() {
+        let (fake, git) = fake_git();
+        fake.script(GIT, CommandOutput::success(Vec::new()));
+        git.pull(Path::new(REPO)).expect("pull ok");
+        assert_eq!(
+            fake.calls_for(GIT)[0].args,
+            vec!["-C", REPO, "pull", "--ff-only"]
+        );
+
+        fake.script(
+            GIT,
+            CommandOutput::text_failure(1, "error: cannot fast-forward (diverged); aborting"),
+        );
+        let err = git
+            .pull(Path::new(REPO))
+            .expect_err("pull fails on divergence");
+        assert!(matches!(err, DomainError::Storage(_)), "{err}");
+        assert!(err.to_string().contains("cannot fast-forward"), "{err}");
+        assert!(err.to_string().contains("git pull failed"), "{err}");
     }
 
     #[test]

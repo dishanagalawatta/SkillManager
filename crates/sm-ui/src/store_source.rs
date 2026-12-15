@@ -45,7 +45,7 @@ use crate::settings_model::{
 use crate::tasks_model::{TaskRow, TasksSource, task_rows};
 use crate::updates::{
     PackageRow, PackagesSource, UpdatesSource, package_name_from_url, package_update_status,
-    short_error, validate_package_edit,
+    short_error, validate_npx_spec, validate_package_edit,
 };
 
 /// Pure join of inventory + user state into display rows.
@@ -360,11 +360,22 @@ pub fn skill_rows(metas: &[SkillMeta]) -> Vec<QuickSkillRow> {
 pub struct StoreQuickCopySource {
     store: Arc<sm_store::Store>,
     clipboard: Arc<dyn ClipboardPort>,
+    git: Arc<dyn GitPort>,
 }
 
 impl StoreQuickCopySource {
-    pub fn new(store: Arc<sm_store::Store>, clipboard: Arc<dyn ClipboardPort>) -> Self {
-        Self { store, clipboard }
+    /// `git` powers `pull_project` (P5). INTEGRATOR: sm-app
+    /// composition must pass its `GitPort` here too.
+    pub fn new(
+        store: Arc<sm_store::Store>,
+        clipboard: Arc<dyn ClipboardPort>,
+        git: Arc<dyn GitPort>,
+    ) -> Self {
+        Self {
+            store,
+            clipboard,
+            git,
+        }
     }
 }
 
@@ -482,21 +493,46 @@ impl QuickCopySource for StoreQuickCopySource {
         let mut summaries = Vec::with_capacity(projects.len());
         for project in &projects {
             let metas = self.store.list_skills(Some(project.id)).unwrap_or_default();
-            let summary = match sm_core::git_sync::plan_surgical_sync(&metas, &project.path) {
+            let mut summary = match sm_core::git_sync::plan_surgical_sync(&metas, &project.path) {
                 Ok(entries) => summarize_sync(&project.name, &entries),
                 // One unreadable/missing source should not sink the
                 // whole overview: count the project's skills as not
                 // deployed (the per-skill Check surfaces the error).
                 Err(_) => SyncSummary {
+                    project_id: String::new(),
                     project_name: project.name.clone(),
                     stale_names: Vec::new(),
                     up_to_date: 0,
                     missing: metas.len(),
                 },
             };
+            summary.project_id = project.id.to_string();
             summaries.push(summary);
         }
         summaries
+    }
+
+    fn pull_project(&mut self, project_id: &str) -> Result<String, String> {
+        let project_id = parse_project_id(project_id)?;
+        let project = self.store.project(project_id).map_err(|e| e.to_string())?;
+        if !project.path.join(".git").exists() {
+            return Err("not a git repository".to_string());
+        }
+        let before = self
+            .git
+            .head_short(&project.path)
+            .map_err(|e| short_error(&e.to_string()))?;
+        self.git
+            .pull(&project.path)
+            .map_err(|e| short_error(&e.to_string()))?;
+        let after = self
+            .git
+            .head_short(&project.path)
+            .map_err(|e| short_error(&e.to_string()))?;
+        Ok(crate::quick_copy_model::pull_status_text(
+            before.as_deref(),
+            after.as_deref(),
+        ))
     }
 }
 
@@ -775,6 +811,45 @@ impl SettingsSource for StoreSettingsSource {
         for (action, _, default) in crate::settings_model::SHORTCUT_ACTIONS {
             let _ = set_json_string_setting(&self.store, &format!("shortcut_{action}"), default);
         }
+        for (action, _, default) in crate::settings_model::GLOBAL_HOTKEY_ACTIONS {
+            let _ = set_json_string_setting(&self.store, action, default);
+        }
+    }
+
+    fn global_hotkey(&self, action: &str) -> String {
+        let stored = self
+            .store
+            .get_setting(action)
+            .ok()
+            .flatten()
+            .and_then(|v| v.as_str().map(str::to_string))
+            .filter(|v| !v.trim().is_empty());
+        match stored {
+            Some(value) => value,
+            None => crate::settings_model::default_global_hotkey(action)
+                .unwrap_or_default()
+                .to_string(),
+        }
+    }
+
+    fn set_global_hotkey(&mut self, action: &str, trigger: &str) -> Result<(), String> {
+        crate::settings_model::validate_shortcut_assignment(action, trigger)?;
+        set_json_string_setting(&self.store, action, trigger.trim())
+    }
+
+    fn compact_rows(&self) -> bool {
+        self.store
+            .get_setting("compact_rows")
+            .ok()
+            .flatten()
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+    }
+
+    fn set_compact_rows(&mut self, compact: bool) -> Result<(), String> {
+        self.store
+            .set_setting("compact_rows", serde_json::Value::Bool(compact))
+            .map_err(|e| e.to_string())
     }
 
     fn accent(&self) -> String {
@@ -944,6 +1019,43 @@ impl UpdatesSource for StoreSettingsSource {
             &app_version_string(),
             sm_core::app_update::check_latest_release(),
         )
+    }
+
+    fn download_update(&self) -> Result<String, String> {
+        let short = |e: sm_core::app_update::AppUpdateError| short_error(&e.to_string());
+        let release = sm_core::app_update::check_latest_release().map_err(short)?;
+        let Some(release) = release else {
+            return Err("no update available".to_string());
+        };
+        if !sm_core::app_update::is_newer(&app_version_string(), &release.tag) {
+            return Err("no update available".to_string());
+        }
+        let prefer_deb = std::env::current_exe()
+            .map(|exe| exe.starts_with("/usr"))
+            .unwrap_or(false);
+        let asset = sm_core::app_update::asset_for_install_type(&release.assets, prefer_deb)
+            .ok_or_else(|| "no downloadable installer asset in the latest release".to_string())?;
+        let dest_dir = dirs::download_dir()
+            .ok_or_else(|| "could not determine Downloads folder".to_string())?;
+        let dest = dest_dir.join(&asset.name);
+        sm_core::app_update::download_asset(&asset.url, &dest).map_err(short)?;
+        if let Some(sums) = release
+            .assets
+            .iter()
+            .find(|candidate| candidate.name.contains("SHA256SUMS"))
+        {
+            let text = sm_core::app_update::fetch_sha256sums(&sums.url).map_err(short)?;
+            let parsed = sm_core::app_update::parse_sha256sums(&text);
+            match parsed.iter().find(|(name, _)| name == &asset.name) {
+                Some((_, expected)) => {
+                    sm_core::app_update::verify_sha256(&dest, expected).map_err(short)?
+                }
+                None => {
+                    return Err(format!("no checksum entry for {}", asset.name));
+                }
+            }
+        }
+        Ok(asset.name.clone())
     }
 }
 
@@ -1116,6 +1228,7 @@ impl CommandsSource for StoreCommandsSource {
             .map(|command| CommandRow {
                 id: command.id.to_string(),
                 name: command.name.clone(),
+                icon: command.icon.clone(),
                 skill_ids: self
                     .store
                     .command_skills(command.id)
@@ -1175,6 +1288,43 @@ impl CommandsSource for StoreCommandsSource {
             .set_command_skills(command_id, &current)
             .map_err(|e| e.to_string())
     }
+
+    fn rename_command(&mut self, command_id: &str, name: &str) -> Result<(), String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("Command name must not be empty.".to_string());
+        }
+        let mut command = self.load_command(command_id)?;
+        command.name = name.to_string();
+        self.store
+            .update_command(&command)
+            .map_err(|e| e.to_string())
+    }
+
+    fn set_command_icon(&mut self, command_id: &str, icon: Option<&str>) -> Result<(), String> {
+        let mut command = self.load_command(command_id)?;
+        command.icon = icon
+            .map(str::trim)
+            .filter(|glyph| !glyph.is_empty())
+            .map(str::to_string);
+        self.store
+            .update_command(&command)
+            .map_err(|e| e.to_string())
+    }
+}
+
+impl StoreCommandsSource {
+    /// Load one command row by string id (list + find; the repo has
+    /// no single-getter).
+    fn load_command(&self, command_id: &str) -> Result<Command, String> {
+        let parsed = parse_command_id(command_id)?;
+        self.store
+            .list_commands()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .find(|c| c.id == parsed)
+            .ok_or_else(|| format!("command not found: {command_id}"))
+    }
 }
 
 /// [`PackagesSource`] backed by a shared `sm-store` handle plus the
@@ -1183,14 +1333,24 @@ pub struct StorePackagesSource {
     store: Arc<sm_store::Store>,
     git: Arc<dyn GitPort>,
     dest_root: PathBuf,
+    process: Arc<dyn sm_domain::ProcessPort>,
 }
 
 impl StorePackagesSource {
-    pub fn new(store: Arc<sm_store::Store>, git: Arc<dyn GitPort>, dest_root: PathBuf) -> Self {
+    /// `process` runs the npx installer (production:
+    /// `sm_platform::StdProcess` — INTEGRATOR FLAG: sm-app wiring
+    /// must pass it when constructing this source).
+    pub fn new(
+        store: Arc<sm_store::Store>,
+        git: Arc<dyn GitPort>,
+        dest_root: PathBuf,
+        process: Arc<dyn sm_domain::ProcessPort>,
+    ) -> Self {
         Self {
             store,
             git,
             dest_root,
+            process,
         }
     }
 }
@@ -1384,6 +1544,97 @@ impl PackagesSource for StorePackagesSource {
         let current = self.git.head_short(&dest).ok().flatten();
         Ok(package_update_status(&result, current.as_deref()))
     }
+
+    fn pull_package(&mut self, id: &str) -> Result<String, String> {
+        let package = self
+            .store
+            .list_packages()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .find(|p| p.id.to_string() == id)
+            .ok_or_else(|| format!("package not found: {id}"))?;
+        let sanitized = sm_core::packages::sanitize_package_name(&package.name)
+            .map_err(|e| short_error(&e.to_string()))?;
+        let dest = self.dest_root.join(sanitized);
+        if !dest.is_dir() {
+            return Err(short_error(&format!(
+                "package folder not found: {}",
+                dest.display()
+            )));
+        }
+        let check = sm_core::packages::pull_package(&*self.git, &dest)
+            .map_err(|e| short_error(&e.to_string()))?;
+        Ok(crate::quick_copy_model::pull_status_text(
+            check.before.as_deref(),
+            check.after.as_deref(),
+        ))
+    }
+
+    fn install_npx(&mut self, spec: &str) -> Result<usize, String> {
+        let (owner, repo) = validate_npx_spec(spec)?;
+        let spec = format!("{owner}/{repo}");
+        let source_url = format!("npx:{spec}");
+        // Already-installed guard (exact source_url, as the git path).
+        let already = self
+            .store
+            .list_packages()
+            .map(|packages| packages.iter().any(|p| p.source_url == source_url))
+            .unwrap_or(false);
+        if already {
+            return Err(format!("{repo} is already installed."));
+        }
+        let folder = sm_core::packages::sanitize_package_name(&format!("{owner}-{repo}"))
+            .map_err(|e| short_error(&e.to_string()))?;
+        let dest = self.dest_root.join(&folder);
+        std::fs::create_dir_all(&dest).map_err(|e| short_error(&e.to_string()))?;
+        // Old-app semantics (ef1d7ed catalog.py): `npx skills add
+        // <spec>` with default args `--all`, run inside the dest
+        // folder so installer output lands under dest_root/<folder>.
+        match self
+            .process
+            .run("npx", &["--yes", "skills", "add", &spec, "--all"], &dest)
+        {
+            Ok(_output) => {}
+            Err(sm_domain::DomainError::PlatformUnavailable(_)) => {
+                return Err("npx not found — install Node.js to use npx packages".to_string());
+            }
+            Err(error) => return Err(short_error(&error.to_string())),
+        }
+        let outcome = sm_core::discovery::discover_skills(&dest);
+        if outcome.skills.is_empty() {
+            return Err(format!("{spec} installed no skills (check the spec)"));
+        }
+        let mut ids = Vec::new();
+        for skill in &outcome.skills {
+            let id = self
+                .store
+                .upsert_skill(&SkillUpsert {
+                    canonical_path: skill.canonical_path.clone(),
+                    name: skill.name.clone(),
+                    description: skill.description.clone(),
+                    project_id: None,
+                    version: skill.version.clone(),
+                    category: skill.category.clone(),
+                    tags: skill.tags.clone(),
+                    body_text: String::new(),
+                })
+                .map_err(|e| e.to_string())?;
+            ids.push(id);
+        }
+        let package = Package {
+            id: PackageId::new(),
+            name: repo,
+            source_url,
+            version: None,
+        };
+        self.store
+            .insert_package(&package)
+            .map_err(|e| e.to_string())?;
+        self.store
+            .set_package_skills(package.id, &ids)
+            .map_err(|e| e.to_string())?;
+        Ok(ids.len())
+    }
 }
 
 /// [`SnapSource`] delegating to the injected screenshot/paste ports
@@ -1487,8 +1738,70 @@ mod tests {
             *self.fetched.lock().unwrap() = true;
             Ok(())
         }
+        fn pull(&self, _repo: &Path) -> sm_domain::DomainResult<()> {
+            // Same moved-HEAD scripting as fetch (pull = fetch+merge
+            // from this fake's point of view).
+            *self.fetched.lock().unwrap() = true;
+            Ok(())
+        }
         fn changed_files(&self, _repo: &Path) -> sm_domain::DomainResult<Vec<PathBuf>> {
             Ok(Vec::new())
+        }
+    }
+
+    /// Recording [`sm_domain::ProcessPort`] fake: records every
+    /// (program, args, cwd) call, optionally plants a SKILL.md into
+    /// the cwd (npx side effect), optionally fails as missing-binary.
+    #[derive(Default)]
+    struct FakeProcessPort {
+        calls: StdMutex<Vec<(String, Vec<String>, PathBuf)>>,
+        missing_binary: bool,
+        plant_skill: bool,
+    }
+
+    impl FakeProcessPort {
+        fn new() -> Self {
+            Self::default()
+        }
+        fn planting() -> Self {
+            Self {
+                plant_skill: true,
+                ..Self::default()
+            }
+        }
+        fn missing() -> Self {
+            Self {
+                missing_binary: true,
+                ..Self::default()
+            }
+        }
+        fn calls(&self) -> Vec<(String, Vec<String>, PathBuf)> {
+            self.calls.lock().unwrap().clone()
+        }
+    }
+
+    impl sm_domain::ProcessPort for FakeProcessPort {
+        fn run(&self, program: &str, args: &[&str], cwd: &Path) -> sm_domain::DomainResult<String> {
+            self.calls.lock().unwrap().push((
+                program.to_string(),
+                args.iter().map(|a| a.to_string()).collect(),
+                cwd.to_path_buf(),
+            ));
+            if self.missing_binary {
+                return Err(sm_domain::DomainError::PlatformUnavailable(
+                    "npx not found (fake)".to_string(),
+                ));
+            }
+            if self.plant_skill {
+                let dir = cwd.join("planted-skill");
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(
+                    dir.join("SKILL.md"),
+                    "---\nname: planted-skill\ndescription: Planted by the fake process.\n---\n# Planted\n",
+                )
+                .unwrap();
+            }
+            Ok("ok".to_string())
         }
     }
 
@@ -1830,7 +2143,8 @@ mod tests {
         upsert(&store, "orphan-skill", None);
 
         let fake = Arc::new(FakeClipboard::new());
-        let source = StoreQuickCopySource::new(store.clone(), fake);
+        let source =
+            StoreQuickCopySource::new(store.clone(), fake, Arc::new(FakeGitPort::new(None)));
 
         let projects = source.projects();
         assert_eq!(
@@ -1878,6 +2192,7 @@ mod tests {
         let mut source = StoreQuickCopySource::new(
             Arc::new(sm_store::Store::open_in_memory().unwrap()),
             fake.clone(),
+            Arc::new(FakeGitPort::new(None)),
         );
         source.copy("hello-ref").unwrap();
         assert_eq!(fake.texts(), ["hello-ref".to_string()]);
@@ -1886,6 +2201,7 @@ mod tests {
         let mut source = StoreQuickCopySource::new(
             Arc::new(sm_store::Store::open_in_memory().unwrap()),
             failing.clone(),
+            Arc::new(FakeGitPort::new(None)),
         );
         let error = source.copy("hello-ref").unwrap_err();
         assert!(error.contains("wl-copy exited 1"), "error was: {error}");
@@ -2299,7 +2615,12 @@ mod tests {
 
         let store = Arc::new(sm_store::Store::open_in_memory().unwrap());
         let git = Arc::new(FakeGitPort::new(Some("abc1234".to_string())));
-        let mut source = StorePackagesSource::new(store.clone(), git, dest_root);
+        let mut source = StorePackagesSource::new(
+            store.clone(),
+            git,
+            dest_root,
+            Arc::new(FakeProcessPort::new()),
+        );
 
         assert!(source.install("  ", None).is_err());
         assert_eq!(
@@ -2350,7 +2671,12 @@ mod tests {
 
         let store = Arc::new(sm_store::Store::open_in_memory().unwrap());
         let git = Arc::new(FakeGitPort::new(Some("abc1234".to_string())));
-        let mut source = StorePackagesSource::new(store.clone(), git, dest_root.clone());
+        let mut source = StorePackagesSource::new(
+            store.clone(),
+            git,
+            dest_root.clone(),
+            Arc::new(FakeProcessPort::new()),
+        );
 
         assert_eq!(source.catalog().len(), 7);
         assert_eq!(
@@ -2450,7 +2776,8 @@ mod tests {
             .unwrap();
 
         let clipboard = Arc::new(FakeClipboard::new());
-        let mut source = StoreQuickCopySource::new(store.clone(), clipboard);
+        let mut source =
+            StoreQuickCopySource::new(store.clone(), clipboard, Arc::new(FakeGitPort::new(None)));
 
         assert_eq!(
             source
@@ -2540,7 +2867,11 @@ mod tests {
             })
             .unwrap();
 
-        let mut source = StoreQuickCopySource::new(store.clone(), Arc::new(FakeClipboard::new()));
+        let mut source = StoreQuickCopySource::new(
+            store.clone(),
+            Arc::new(FakeClipboard::new()),
+            Arc::new(FakeGitPort::new(None)),
+        );
 
         // skill_rows carry the owning project id now.
         let listed = source.skills_for(&project.id.to_string());
@@ -2627,7 +2958,12 @@ mod tests {
             orphan_dest_root(&[("seo-skill", "seo-skill"), ("ads-skill", "ads-skill")]);
         let store = Arc::new(sm_store::Store::open_in_memory().unwrap());
         let git = Arc::new(FakeGitPort::new(Some("def5678".to_string())));
-        let mut source = StorePackagesSource::new(store.clone(), git.clone(), dest_root.clone());
+        let mut source = StorePackagesSource::new(
+            store.clone(),
+            git.clone(),
+            dest_root.clone(),
+            Arc::new(FakeProcessPort::new()),
+        );
 
         let url = "https://github.com/coreyhaines31/marketingskills.git";
         assert_eq!(source.install(url, Some("Marketing Skills")).unwrap(), 2);
@@ -2662,7 +2998,12 @@ mod tests {
 
         let store = Arc::new(sm_store::Store::open_in_memory().unwrap());
         let git = Arc::new(FakeGitPort::new(None));
-        let mut source = StorePackagesSource::new(store.clone(), git.clone(), dest_root.clone());
+        let mut source = StorePackagesSource::new(
+            store.clone(),
+            git.clone(),
+            dest_root.clone(),
+            Arc::new(FakeProcessPort::new()),
+        );
 
         let error = source
             .install(
@@ -2705,7 +3046,12 @@ mod tests {
 
         let store = Arc::new(sm_store::Store::open_in_memory().unwrap());
         let git = Arc::new(FakeGitPort::new(Some("abc1234".to_string())));
-        let mut source = StorePackagesSource::new(store.clone(), git.clone(), dest_root.clone());
+        let mut source = StorePackagesSource::new(
+            store.clone(),
+            git.clone(),
+            dest_root.clone(),
+            Arc::new(FakeProcessPort::new()),
+        );
 
         let url = "https://github.com/coreyhaines31/marketingskills.git";
         source.install(url, Some("Marketing Skills")).unwrap();
@@ -2790,6 +3136,7 @@ mod tests {
             tag: "v9.9.9".to_string(),
             html_url: "https://example.invalid/release".to_string(),
             body: None,
+            assets: Vec::new(),
         };
         assert_eq!(
             update_check_result("1.0.0", Ok(Some(info.clone()))),
@@ -2989,7 +3336,11 @@ mod tests {
     fn store_history_records_via_copy_paths() {
         let store = Arc::new(sm_store::Store::open_in_memory().unwrap());
         let clipboard = Arc::new(FakeClipboard::new());
-        let mut quick = StoreQuickCopySource::new(store.clone(), clipboard.clone());
+        let mut quick = StoreQuickCopySource::new(
+            store.clone(),
+            clipboard.clone(),
+            Arc::new(FakeGitPort::new(None)),
+        );
         let library = StoreLibrarySource::new(store.clone());
 
         assert!(quick.history(10).is_empty());
@@ -3012,8 +3363,11 @@ mod tests {
         assert_eq!(quick.history(10)[0].text, "/first/path");
 
         // Failed clipboard copy records nothing new.
-        let failing =
-            StoreQuickCopySource::new(store.clone(), Arc::new(FakeClipboard::failing("down")));
+        let failing = StoreQuickCopySource::new(
+            store.clone(),
+            Arc::new(FakeClipboard::failing("down")),
+            Arc::new(FakeGitPort::new(None)),
+        );
         let mut failing = failing;
         assert!(failing.copy("/never").is_err());
         // 3 rows: /first, /library/path, /first again (re-copy records anew).
@@ -3035,7 +3389,12 @@ mod tests {
 
         let store = Arc::new(sm_store::Store::open_in_memory().unwrap());
         let git = Arc::new(FakeGitPort::new(Some("abc1234".to_string())));
-        let mut source = StorePackagesSource::new(store.clone(), git.clone(), dest_root.clone());
+        let mut source = StorePackagesSource::new(
+            store.clone(),
+            git.clone(),
+            dest_root.clone(),
+            Arc::new(FakeProcessPort::new()),
+        );
 
         // FakeGitPort clone plants dest/skill-one.
         source
@@ -3092,6 +3451,177 @@ mod tests {
                 .name,
             "Other Pkg"
         );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn store_pull_package_and_project_status_texts() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let root = std::env::temp_dir().join(format!("sm-ui-pull-{}-{nanos}", std::process::id()));
+        let dest_root = root.join("packages");
+        let proj_dir = root.join("proj");
+        std::fs::create_dir_all(proj_dir.join(".git")).unwrap();
+
+        let store = Arc::new(sm_store::Store::open_in_memory().unwrap());
+        let git = Arc::new(FakeGitPort::new(Some("abc1234".to_string())));
+        let mut packages = StorePackagesSource::new(
+            store.clone(),
+            git.clone(),
+            dest_root.clone(),
+            Arc::new(FakeProcessPort::new()),
+        );
+        let mut quick =
+            StoreQuickCopySource::new(store.clone(), Arc::new(FakeClipboard::new()), git.clone());
+
+        // Package pull: install (fake clone plants dest), then pull.
+        packages
+            .install("https://example.invalid/p.git", Some("Pkg"))
+            .unwrap();
+        let pkg_id = packages.packages()[0].id.clone();
+        assert_eq!(
+            packages.pull_package(&pkg_id).unwrap(),
+            "Already up to date (abc1234)"
+        );
+        git.script_fetch_head(Some("def5678".to_string()));
+        assert_eq!(
+            packages.pull_package(&pkg_id).unwrap(),
+            "Updated abc1234 → def5678"
+        );
+        assert!(packages.pull_package("missing").is_err());
+
+        // Project pull: .git present -> pull; absent -> verbatim error.
+        let project = Project {
+            id: ProjectId::new(),
+            name: "proj".to_string(),
+            path: proj_dir.clone(),
+            alias: None,
+        };
+        store.insert_project(&project).unwrap();
+        git.script_fetch_head(Some("def5678".to_string()));
+        assert_eq!(
+            quick.pull_project(&project.id.to_string()).unwrap(),
+            "Updated abc1234 → def5678"
+        );
+        let plain = Project {
+            id: ProjectId::new(),
+            name: "plain".to_string(),
+            path: root.join("plain"),
+            alias: None,
+        };
+        std::fs::create_dir_all(&plain.path).unwrap();
+        store.insert_project(&plain).unwrap();
+        assert_eq!(
+            quick.pull_project(&plain.id.to_string()).unwrap_err(),
+            "not a git repository"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn store_globals_density_and_command_rename_icon() {
+        let store = Arc::new(sm_store::Store::open_in_memory().unwrap());
+        let mut settings = StoreSettingsSource::new(store.clone(), false);
+        assert_eq!(settings.global_hotkey("hotkey_snap"), "Ctrl+Shift+S");
+        settings
+            .set_global_hotkey("hotkey_snap", "Ctrl+Shift+X")
+            .unwrap();
+        assert_eq!(settings.global_hotkey("hotkey_snap"), "Ctrl+Shift+X");
+        assert!(!settings.compact_rows());
+        settings.set_compact_rows(true).unwrap();
+        assert!(settings.compact_rows());
+        settings.reset_shortcuts();
+        assert_eq!(settings.global_hotkey("hotkey_snap"), "Ctrl+Shift+S");
+
+        let mut commands = StoreCommandsSource::new(store.clone());
+        let id = commands.create_command("Bundle").unwrap();
+        commands.set_command_icon(&id, Some("🚀")).unwrap();
+        commands.rename_command(&id, "Renamed").unwrap();
+        let rows = commands.commands();
+        assert_eq!(rows[0].name, "Renamed");
+        assert_eq!(
+            rows[0].icon.as_deref(),
+            Some("🚀"),
+            "icon preserved across rename"
+        );
+        commands.set_command_icon(&id, None).unwrap();
+        assert_eq!(commands.commands()[0].icon, None);
+        assert!(commands.rename_command(&id, " ").is_err());
+        assert!(commands.rename_command("missing", "x").is_err());
+    }
+
+    #[test]
+    fn store_install_npx_flow_and_error_mapping() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let root = std::env::temp_dir().join(format!("sm-ui-npx-{}-{nanos}", std::process::id()));
+        let dest_root = root.join("packages");
+        let store = Arc::new(sm_store::Store::open_in_memory().unwrap());
+        let git = Arc::new(FakeGitPort::new(None));
+        let process = Arc::new(FakeProcessPort::planting());
+        let mut source =
+            StorePackagesSource::new(store.clone(), git, dest_root.clone(), process.clone());
+
+        assert_eq!(source.install_npx("vercel-labs/skills").unwrap(), 1);
+        // Exact argv + cwd recorded.
+        let calls = process.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "npx");
+        assert_eq!(
+            calls[0].1,
+            ["--yes", "skills", "add", "vercel-labs/skills", "--all"]
+        );
+        assert_eq!(calls[0].2, dest_root.join("vercel-labs-skills"));
+        // Row + link + projectless skill.
+        let packages = source.packages();
+        assert_eq!(packages.len(), 1);
+        assert_eq!(packages[0].name, "skills");
+        assert_eq!(packages[0].source_url, "npx:vercel-labs/skills");
+        assert_eq!(packages[0].skill_count, 1);
+        let skills = store.list_skills(None).unwrap();
+        assert_eq!(skills.len(), 1);
+        assert_eq!(skills[0].project_id, None);
+
+        // Already-installed guard (exact source_url).
+        let error = source.install_npx("vercel-labs/skills").unwrap_err();
+        assert!(error.contains("already installed"), "{error}");
+        // Invalid spec rejected before any process call.
+        let calls_before = process.calls().len();
+        assert!(source.install_npx("bad spec").is_err());
+        assert_eq!(process.calls().len(), calls_before);
+
+        // Missing binary -> friendly short error, no path dump.
+        let missing_process = Arc::new(FakeProcessPort::missing());
+        let mut missing_source = StorePackagesSource::new(
+            store.clone(),
+            Arc::new(FakeGitPort::new(None)),
+            dest_root.clone(),
+            missing_process,
+        );
+        let error = missing_source.install_npx("other/pkg").unwrap_err();
+        assert_eq!(error, "npx not found — install Node.js to use npx packages");
+        assert!(
+            !error.contains(&dest_root.to_string_lossy().into_owned()),
+            "{error}"
+        );
+
+        // Zero discovered skills -> short spec error.
+        let dry_process = Arc::new(FakeProcessPort::new());
+        let mut dry_source = StorePackagesSource::new(
+            store.clone(),
+            Arc::new(FakeGitPort::new(None)),
+            dest_root.clone(),
+            dry_process,
+        );
+        let error = dry_source.install_npx("empty/pkg").unwrap_err();
+        assert!(error.contains("installed no skills"), "{error}");
+        assert!(error.contains("empty/pkg"), "{error}");
 
         let _ = std::fs::remove_dir_all(&root);
     }
