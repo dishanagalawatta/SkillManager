@@ -605,6 +605,7 @@ pub fn package_rows(
                 .get(&package.id.to_string())
                 .copied()
                 .unwrap_or(0),
+            source_url: package.source_url.clone(),
         })
         .collect();
     rows.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
@@ -730,12 +731,23 @@ impl PackagesSource for StorePackagesSource {
         package_rows(&packages, &counts)
     }
 
-    fn install(&mut self, url: &str) -> Result<usize, String> {
+    fn catalog(&self) -> Vec<sm_domain::CatalogPackage> {
+        sm_domain::BUILTIN_CATALOG.to_vec()
+    }
+
+    fn install(&mut self, url: &str, name: Option<&str>) -> Result<usize, String> {
         if url.trim().is_empty() {
             return Err("Package URL must not be empty.".to_string());
         }
         let source = sm_core::packages::PackageSource {
-            name: package_name_from_url(url),
+            // Preferred display name wins (catalog installs): repos
+            // sharing a basename ("skills") would otherwise collide
+            // on dest_root/<basename>. Freeform installs derive it.
+            name: name
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| package_name_from_url(url)),
             url: url.trim().to_string(),
         };
         let installed = sm_core::packages::install_package(&*self.git, &source, &self.dest_root)
@@ -1602,10 +1614,10 @@ mod tests {
         });
         let mut source = StorePackagesSource::new(store.clone(), git, dest_root);
 
-        assert!(source.install("  ").is_err());
+        assert!(source.install("  ", None).is_err());
         assert_eq!(
             source
-                .install("https://example.invalid/my-pkg.git")
+                .install("https://example.invalid/my-pkg.git", None)
                 .unwrap(),
             1
         );
@@ -1628,6 +1640,79 @@ mod tests {
         assert!(store.list_packages().unwrap().is_empty());
         assert!(source.remove(&package_row_id).is_err());
         assert!(source.remove("not-a-uuid").is_err());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Catalog installs carry a preferred display name: two repos
+    /// whose URLs share the basename `skills` must land in distinct
+    /// destination dirs (named from the display name) instead of
+    /// colliding on `dest_root/skills`.
+    #[test]
+    fn store_packages_named_catalog_installs_do_not_collide() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let root = std::env::temp_dir().join(format!(
+            "sm-ui-packages-named-{}-{nanos}",
+            std::process::id()
+        ));
+        let dest_root = root.join("packages");
+        std::fs::create_dir_all(&dest_root).unwrap();
+
+        let store = Arc::new(sm_store::Store::open_in_memory().unwrap());
+        let git = Arc::new(FakeGitPort {
+            head: Some("abc1234".to_string()),
+        });
+        let mut source = StorePackagesSource::new(store.clone(), git, dest_root.clone());
+
+        assert_eq!(source.catalog().len(), 7);
+        assert_eq!(
+            source
+                .install(
+                    "https://github.com/vercel-labs/skills.git",
+                    Some("Vercel Skills")
+                )
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            source
+                .install(
+                    "https://github.com/anthropics/skills.git",
+                    Some("Anthropic Skills")
+                )
+                .unwrap(),
+            1
+        );
+
+        // Distinct sanitized destination dirs, each with its skill.
+        let vercel_dest = dest_root.join("Vercel_Skills");
+        let anthropic_dest = dest_root.join("Anthropic_Skills");
+        assert!(vercel_dest.join("skill-one").join("SKILL.md").exists());
+        assert!(anthropic_dest.join("skill-one").join("SKILL.md").exists());
+        assert!(!dest_root.join("skills").exists(), "no basename collision");
+
+        let packages = source.packages();
+        assert_eq!(packages.len(), 2);
+        let mut names: Vec<&str> = packages.iter().map(|p| p.name.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["Anthropic Skills", "Vercel Skills"]);
+        let mut urls: Vec<&str> = packages.iter().map(|p| p.source_url.as_str()).collect();
+        urls.sort_unstable();
+        assert_eq!(
+            urls,
+            [
+                "https://github.com/anthropics/skills.git",
+                "https://github.com/vercel-labs/skills.git",
+            ]
+        );
+        let mut ids: Vec<&str> = packages.iter().map(|p| p.id.as_str()).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), 2, "distinct package ids");
+        assert!(packages.iter().all(|p| p.skill_count == 1));
 
         let _ = std::fs::remove_dir_all(&root);
     }

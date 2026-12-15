@@ -17,6 +17,7 @@
 
 use gtk4::prelude::*;
 use relm4::prelude::*;
+use sm_domain::CatalogPackage;
 
 /// Just enough for the version line: the running app's version string.
 pub trait UpdatesSource {
@@ -36,7 +37,32 @@ pub struct PackageRow {
     pub name: String,
     pub version: Option<String>,
     pub skill_count: usize,
+    /// Clone URL as installed (verbatim; catalog matching is exact).
+    pub source_url: String,
 }
+
+/// Clamp a catalog description for row display: trim, and if longer
+/// than `max_chars` chars, truncate at a char boundary and append
+/// `…`. Pure (char-safe for multibyte text).
+///
+/// This replaces a `label.set_property("max-width-lines", 2)` call:
+/// that GObject property does not exist on GtkLabel in GTK 4.14
+/// (verified against Gtk-4.0.gir — only `max-width-chars` exists),
+/// and the string-based setter panicked at runtime on startup.
+pub fn clamp_description(text: &str, max_chars: usize) -> String {
+    let trimmed = text.trim();
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_string();
+    }
+    let mut out: String = trimmed.chars().take(max_chars).collect();
+    out.push('…');
+    out
+}
+
+/// Character budget for catalog row descriptions (keeps the
+/// Agentic Awesome ~560 MB warning — which sits mid-description —
+/// fully visible: that entry is ~130 chars).
+pub const CATALOG_DESCRIPTION_MAX_CHARS: usize = 180;
 
 /// Derive a package display/destination name from a git URL:
 /// last path (or scp-style `:`) segment, trailing `/` and `.git`
@@ -61,12 +87,39 @@ pub trait PackagesSource {
     /// All installed packages, in display order (sorted by name).
     fn packages(&self) -> Vec<PackageRow>;
 
-    /// Install the package at `url`. Returns skills indexed count.
-    fn install(&mut self, url: &str) -> Result<usize, String>;
+    /// The built-in curated catalog (all entries, catalog order;
+    /// display ordering is the view's `catalog_display_order`).
+    fn catalog(&self) -> Vec<CatalogPackage>;
+
+    /// Install the package at `url`. `name` optionally overrides the
+    /// derived display/destination name (catalog installs pass their
+    /// display name so same-basename repos — e.g. two different
+    /// `…/skills.git` — don't collide on disk). `None` derives the
+    /// name from the URL. Returns skills indexed count.
+    fn install(&mut self, url: &str, name: Option<&str>) -> Result<usize, String>;
 
     /// Remove a package row (installed files stay on disk — see the
     /// Store-backed impl's TODO).
     fn remove(&mut self, id: &str) -> Result<(), String>;
+}
+
+/// Display order for catalog entries: featured first (stable within
+/// each group, catalog order preserved). Pure.
+pub fn catalog_display_order(catalog: &[CatalogPackage]) -> Vec<CatalogPackage> {
+    let mut featured: Vec<CatalogPackage> =
+        catalog.iter().filter(|e| e.featured).cloned().collect();
+    let rest: Vec<CatalogPackage> = catalog.iter().filter(|e| !e.featured).cloned().collect();
+    featured.extend(rest);
+    featured
+}
+
+/// Whether `catalog_url` is already installed, by **exact**
+/// `source_url` match (case-sensitive, `.git` suffix significant —
+/// the installed URL is stored verbatim from install time, and
+/// catalog URLs carry `.git`, so exactness is the documented
+/// contract). Pure.
+pub fn is_installed(catalog_url: &str, installed: &[PackageRow]) -> bool {
+    installed.iter().any(|p| p.source_url == catalog_url)
 }
 
 /// DEMO ONLY — in-memory [`PackagesSource`] fake for tests/dev.
@@ -88,16 +141,25 @@ impl PackagesSource for FakePackagesSource {
         self.packages.clone()
     }
 
-    fn install(&mut self, url: &str) -> Result<usize, String> {
+    fn catalog(&self) -> Vec<CatalogPackage> {
+        sm_domain::BUILTIN_CATALOG.to_vec()
+    }
+
+    fn install(&mut self, url: &str, name: Option<&str>) -> Result<usize, String> {
         if url.trim().is_empty() {
             return Err("Package URL must not be empty.".to_string());
         }
         self.next_id += 1;
         self.packages.push(PackageRow {
             id: format!("demo-package-{}", self.next_id),
-            name: package_name_from_url(url),
+            name: name
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| package_name_from_url(url)),
             version: Some("0.0.0-demo".to_string()),
             skill_count: 1,
+            source_url: url.trim().to_string(),
         });
         Ok(1)
     }
@@ -123,6 +185,8 @@ pub struct UpdatesInit {
 pub enum UpdatesMsg {
     CheckClicked,
     InstallPackage(String),
+    /// Catalog install: (url, display_name).
+    InstallCatalog(String, String),
     RemovePackage(String),
 }
 
@@ -133,12 +197,21 @@ pub struct Updates {
     package_rows: Vec<PackageRow>,
     packages_list: gtk4::ListBox,
     package_entry: gtk4::Entry,
+    /// Catalog entries in display order (featured first, stable).
+    catalog_entries: Vec<CatalogPackage>,
+    catalog_list: gtk4::ListBox,
 }
 
 impl Updates {
     fn refresh_packages(&mut self, sender: &relm4::Sender<UpdatesMsg>) {
         self.package_rows = self.packages.packages();
         fill_packages(&self.packages_list, &self.package_rows, sender);
+        fill_catalog(
+            &self.catalog_list,
+            &self.catalog_entries,
+            &self.package_rows,
+            sender,
+        );
     }
 }
 
@@ -216,6 +289,103 @@ fn fill_packages(
     }
 }
 
+/// One catalog row: display name, description (wrapped, 2-line
+/// ellipsize), author+tags caption, trailing Install/Installed.
+fn catalog_row_widget(
+    entry: &CatalogPackage,
+    installed: bool,
+    sender: &relm4::Sender<UpdatesMsg>,
+) -> gtk4::ListBoxRow {
+    let content = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    content.set_margin_start(12);
+    content.set_margin_end(12);
+    content.set_margin_top(6);
+    content.set_margin_bottom(6);
+
+    let text_box = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+    text_box.set_hexpand(true);
+
+    let name_label = gtk4::Label::new(None);
+    name_label.set_text(entry.display_name);
+    name_label.set_xalign(0.0);
+    name_label.set_hexpand(true);
+    name_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    name_label.add_css_class("sm-skill-name");
+
+    let description_label = gtk4::Label::new(None);
+    // Pre-clamped text (see `clamp_description`) + wrap only — NO
+    // ellipsize: at row width ellipsizing wins over wrapping and
+    // cut the Agentic Awesome "~560 MB" warning mid-word in the
+    // integrator's screenshot. Wrap alone shows the full
+    // (pre-clamped) text on 1-2 lines.
+    description_label.set_text(&clamp_description(
+        entry.description,
+        CATALOG_DESCRIPTION_MAX_CHARS,
+    ));
+    description_label.set_xalign(0.0);
+    description_label.set_wrap(true);
+    description_label.set_ellipsize(gtk4::pango::EllipsizeMode::None);
+
+    let caption_label = gtk4::Label::new(None);
+    caption_label.set_text(&format!("by {} · {}", entry.author, entry.tags.join(", ")));
+    caption_label.set_xalign(0.0);
+    caption_label.set_hexpand(true);
+    caption_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    caption_label.add_css_class("caption");
+    caption_label.add_css_class("sm-page-subtitle");
+
+    text_box.append(&name_label);
+    text_box.append(&description_label);
+    text_box.append(&caption_label);
+    content.append(&text_box);
+
+    if installed {
+        let installed_label = gtk4::Label::new(Some("Installed"));
+        installed_label.set_valign(gtk4::Align::Center);
+        installed_label.add_css_class("caption");
+        installed_label.add_css_class("sm-page-subtitle");
+        installed_label.set_tooltip_text(Some("This package is already installed"));
+        content.append(&installed_label);
+    } else {
+        let install_button = gtk4::Button::new();
+        install_button.set_label("Install");
+        install_button.set_valign(gtk4::Align::Center);
+        install_button.add_css_class("suggested-action");
+        let tooltip = format!("Install {} from {}", entry.display_name, entry.url);
+        install_button.set_tooltip_text(Some(&tooltip));
+        let accessible = format!("Install {}", entry.display_name);
+        install_button.update_property(&[gtk4::accessible::Property::Label(&accessible)]);
+        let url = entry.url.to_string();
+        let display_name = entry.display_name.to_string();
+        let button_sender = sender.clone();
+        install_button.connect_clicked(move |_| {
+            button_sender.emit(UpdatesMsg::InstallCatalog(
+                url.clone(),
+                display_name.clone(),
+            ));
+        });
+        content.append(&install_button);
+    }
+
+    let row = gtk4::ListBoxRow::new();
+    row.set_child(Some(&content));
+    row.set_focusable(true);
+    row
+}
+
+fn fill_catalog(
+    list: &gtk4::ListBox,
+    entries: &[CatalogPackage],
+    installed: &[PackageRow],
+    sender: &relm4::Sender<UpdatesMsg>,
+) {
+    clear_list(list);
+    for entry in entries {
+        let is_installed = is_installed(entry.url, installed);
+        list.append(&catalog_row_widget(entry, is_installed, sender));
+    }
+}
+
 #[relm4::component(pub)]
 impl SimpleComponent for Updates {
     type Init = UpdatesInit;
@@ -289,6 +459,17 @@ impl SimpleComponent for Updates {
 
                     #[local_ref]
                     packages_box -> gtk::ListBox {},
+
+                    gtk::Separator {},
+
+                    gtk::Label {
+                        set_label: "Available packages",
+                        set_halign: gtk::Align::Center,
+                        add_css_class: "title-3",
+                    },
+
+                    #[local_ref]
+                    catalog_box -> gtk::ListBox {},
                 },
             },
         }
@@ -327,6 +508,16 @@ impl SimpleComponent for Updates {
         packages_box_widget.set_selection_mode(gtk4::SelectionMode::None);
         fill_packages(&packages_box_widget, &package_rows, sender.input_sender());
 
+        let catalog_entries = catalog_display_order(&init.packages.catalog());
+        let catalog_box_widget = gtk4::ListBox::new();
+        catalog_box_widget.set_selection_mode(gtk4::SelectionMode::None);
+        fill_catalog(
+            &catalog_box_widget,
+            &catalog_entries,
+            &package_rows,
+            sender.input_sender(),
+        );
+
         let model = Updates {
             version_text: format!("Version {}", init.source.app_version()),
             status: String::new(),
@@ -334,11 +525,14 @@ impl SimpleComponent for Updates {
             package_rows,
             packages_list: packages_box_widget.clone(),
             package_entry: package_entry_widget.clone(),
+            catalog_entries,
+            catalog_list: catalog_box_widget.clone(),
         };
 
         let package_entry = &package_entry_widget;
         let install_box = &install_box_widget;
         let packages_box = &packages_box_widget;
+        let catalog_box = &catalog_box_widget;
         let widgets = view_output!();
 
         ComponentParts { model, widgets }
@@ -349,7 +543,7 @@ impl SimpleComponent for Updates {
             UpdatesMsg::CheckClicked => {
                 self.status = updates_status_text().to_string();
             }
-            UpdatesMsg::InstallPackage(url) => match self.packages.install(&url) {
+            UpdatesMsg::InstallPackage(url) => match self.packages.install(&url, None) {
                 Ok(count) => {
                     self.package_entry.set_text("");
                     self.status = format!("Installed {count} skills.");
@@ -357,6 +551,15 @@ impl SimpleComponent for Updates {
                 }
                 Err(error) => self.status = error,
             },
+            UpdatesMsg::InstallCatalog(url, display_name) => {
+                match self.packages.install(&url, Some(&display_name)) {
+                    Ok(count) => {
+                        self.status = format!("Installed {display_name} ({count} skills).");
+                        self.refresh_packages(sender.input_sender());
+                    }
+                    Err(error) => self.status = error,
+                }
+            }
             UpdatesMsg::RemovePackage(id) => {
                 let name = self
                     .package_rows
@@ -411,14 +614,52 @@ mod tests {
     }
 
     #[test]
+    fn clamp_description_cases() {
+        // Short text passes through trimmed.
+        assert_eq!(clamp_description("  hello  ", 180), "hello");
+        // Exact boundary: no ellipsis appended.
+        assert_eq!(clamp_description("12345", 5), "12345");
+        // Over boundary: truncated at max_chars + ellipsis.
+        let clamped = clamp_description("1234567890", 5);
+        assert_eq!(clamped, "12345…");
+        assert_eq!(clamped.chars().count(), 6);
+        // Unicode/multibyte safe (chars, not bytes).
+        let unicode = clamp_description(&"é".repeat(10), 4);
+        assert_eq!(unicode, "éééé…");
+        assert_eq!(unicode.chars().count(), 5);
+        // Empty/whitespace-only stays empty.
+        assert_eq!(clamp_description("", 180), "");
+        assert_eq!(clamp_description("   ", 180), "");
+    }
+
+    #[test]
+    fn catalog_agentic_description_clamp_keeps_size_warning() {
+        // Regression guard for the startup panic fix: the real
+        // Agentic Awesome entry, clamped at the row budget, must
+        // still carry its ~560 MB size warning verbatim.
+        let agentic = sm_domain::BUILTIN_CATALOG
+            .iter()
+            .find(|e| e.id == "agentic-awesome-skills")
+            .unwrap();
+        let clamped = clamp_description(agentic.description, CATALOG_DESCRIPTION_MAX_CHARS);
+        assert!(clamped.contains("560"), "clamped was: {clamped}");
+        // Every catalog description clamps to a non-empty string.
+        for entry in sm_domain::BUILTIN_CATALOG {
+            let clamped = clamp_description(entry.description, CATALOG_DESCRIPTION_MAX_CHARS);
+            assert!(!clamped.is_empty(), "{} clamped to empty", entry.id);
+            assert!(clamped.chars().count() <= CATALOG_DESCRIPTION_MAX_CHARS + 1);
+        }
+    }
+
+    #[test]
     fn fake_packages_install_list_remove_roundtrip() {
         let mut source = FakePackagesSource::new();
         assert!(source.packages().is_empty());
-        assert!(source.install("  ").is_err());
+        assert!(source.install("  ", None).is_err());
 
         assert_eq!(
             source
-                .install("https://example.invalid/my-pkg.git")
+                .install("https://example.invalid/my-pkg.git", None)
                 .unwrap(),
             1
         );
@@ -426,10 +667,114 @@ mod tests {
         assert_eq!(packages.len(), 1);
         assert_eq!(packages[0].name, "my-pkg");
         assert_eq!(packages[0].skill_count, 1);
+        assert_eq!(packages[0].source_url, "https://example.invalid/my-pkg.git");
 
         let id = packages[0].id.clone();
         source.remove(&id).unwrap();
         assert!(source.packages().is_empty());
         assert!(source.remove(&id).is_err());
+    }
+
+    #[test]
+    fn fake_catalog_is_the_builtin_seven() {
+        let source = FakePackagesSource::new();
+        let catalog = source.catalog();
+        assert_eq!(catalog.len(), 7);
+        assert_eq!(catalog, sm_domain::BUILTIN_CATALOG.to_vec());
+    }
+
+    #[test]
+    fn fake_named_install_uses_preferred_name_not_basename() {
+        let mut source = FakePackagesSource::new();
+        source
+            .install(
+                "https://github.com/vercel-labs/skills.git",
+                Some("Vercel Skills"),
+            )
+            .unwrap();
+        source
+            .install(
+                "https://github.com/anthropics/skills.git",
+                Some("Anthropic Skills"),
+            )
+            .unwrap();
+        let packages = source.packages();
+        assert_eq!(packages.len(), 2);
+        let mut names: Vec<&str> = packages.iter().map(|p| p.name.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["Anthropic Skills", "Vercel Skills"]);
+        // Basename-derived freeform install still derives the name.
+        source
+            .install("https://example.invalid/other-pkg.git", None)
+            .unwrap();
+        assert_eq!(source.packages()[2].name, "other-pkg");
+    }
+
+    fn catalog_entry(id: &'static str, featured: bool) -> CatalogPackage {
+        CatalogPackage {
+            id,
+            display_name: id,
+            description: "",
+            author: "tester",
+            tags: &[],
+            url: "https://example.invalid/x.git",
+            featured,
+        }
+    }
+
+    #[test]
+    fn catalog_display_order_is_featured_first_and_stable() {
+        let catalog = vec![
+            catalog_entry("a-plain", false),
+            catalog_entry("b-featured", true),
+            catalog_entry("c-plain", false),
+            catalog_entry("d-featured", true),
+            catalog_entry("e-plain", false),
+        ];
+        let ordered = catalog_display_order(&catalog);
+        assert_eq!(
+            ordered.iter().map(|e| e.id).collect::<Vec<_>>(),
+            ["b-featured", "d-featured", "a-plain", "c-plain", "e-plain"]
+        );
+        assert!(catalog_display_order(&[]).is_empty());
+        // Real catalog: the three featured entries lead, in order.
+        let ordered = catalog_display_order(sm_domain::BUILTIN_CATALOG);
+        assert_eq!(ordered.len(), 7);
+        assert!(ordered[..3].iter().all(|e| e.featured));
+        assert!(ordered[3..].iter().all(|e| !e.featured));
+        assert_eq!(ordered[0].id, "vercel-skills");
+        assert_eq!(ordered[1].id, "anthropic-skills");
+        assert_eq!(ordered[2].id, "agentic-awesome-skills");
+    }
+
+    #[test]
+    fn is_installed_matches_source_url_exactly() {
+        let installed = vec![PackageRow {
+            id: "pkg-1".to_string(),
+            name: "Vercel Skills".to_string(),
+            version: None,
+            skill_count: 1,
+            source_url: "https://github.com/vercel-labs/skills.git".to_string(),
+        }];
+        // Exact match (as stored verbatim at install time) hits.
+        assert!(is_installed(
+            "https://github.com/vercel-labs/skills.git",
+            &installed
+        ));
+        // Without the .git suffix it does NOT match — documented
+        // exact-match semantics (no normalization).
+        assert!(!is_installed(
+            "https://github.com/vercel-labs/skills",
+            &installed
+        ));
+        // Case-sensitive.
+        assert!(!is_installed(
+            "https://github.com/Vercel-Labs/skills.git",
+            &installed
+        ));
+        assert!(!is_installed(
+            "https://github.com/vercel-labs/skills.git",
+            &[]
+        ));
     }
 }
