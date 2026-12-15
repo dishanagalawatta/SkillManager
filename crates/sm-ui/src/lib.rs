@@ -79,15 +79,16 @@ pub enum InitialAction {
 /// let dest_root = /* packages install root, e.g. data_dir/packages */;
 /// sm_ui::run(
 ///     Box::new(store_source::StoreLibrarySource::new(store.clone())),
-///     Box::new(store_source::StoreQuickCopySource::new(store.clone(), clipboard.clone())),
+///     Box::new(store_source::StoreQuickCopySource::new(store.clone(), clipboard.clone(), git.clone())),
 ///     Box::new(store_source::StoreSettingsSource::new(store.clone(), portal_available)),
 ///     Box::new(store_source::StoreTasksSource::new(store.clone())),
 ///     Box::new(store_source::StoreSettingsSource::new(store.clone(), portal_available)),
 ///     Box::new(store_source::StoreCommandsSource::new(store.clone())),
-///     Box::new(store_source::StorePackagesSource::new(store.clone(), git, dest_root)),
+///     Box::new(store_source::StorePackagesSource::new(store.clone(), git, dest_root, process)),
 ///     Box::new(store_source::StoreSettingsSource::new(store.clone(), portal_available)),
 ///     Some(sm_ui::WatcherInit { roots: vec![] }), // empty = derive from projects
 ///     Arc::new(sm_platform::XdgOpener::with_std_runner()),
+///     Arc::new(sm_platform::hotkeys::AshpdHotkeyPort::new()), // or UnavailableHotkeyPort
 ///     snap,
 ///     sm_ui::InitialAction::Library,
 ///     clipboard,
@@ -107,6 +108,7 @@ pub fn run(
     window_source: Box<dyn SettingsSource>,
     watcher: Option<WatcherInit>,
     opener: Arc<dyn sm_domain::OpenerPort>,
+    hotkeys: Arc<dyn sm_domain::HotkeyPort>,
     snap: Arc<dyn SnapSource>,
     initial: InitialAction,
     clipboard: Arc<dyn sm_domain::ClipboardPort>,
@@ -125,5 +127,6 @@ pub fn run(
         clipboard,
         watcher,
         opener,
+        hotkeys,
     });
 }

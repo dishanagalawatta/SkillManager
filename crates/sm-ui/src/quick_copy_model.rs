@@ -60,6 +60,8 @@ impl QuickSkillRow {
 /// Repo-wide sync summary for one project (Deploy overview).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SyncSummary {
+    /// Owning project id (string form; empty in pure-helper tests).
+    pub project_id: String,
     pub project_name: String,
     /// Names of stale skills (all of them; the UI caps the listing).
     pub stale_names: Vec<String>,
@@ -77,6 +79,7 @@ impl SyncSummary {
 pub fn summarize_sync(project_name: &str, entries: &[sm_core::git_sync::SyncEntry]) -> SyncSummary {
     use sm_core::git_sync::SyncAction;
     let mut summary = SyncSummary {
+        project_id: String::new(),
         project_name: project_name.to_string(),
         stale_names: Vec::new(),
         up_to_date: 0,
@@ -99,6 +102,16 @@ pub fn sync_stale_names_text(names: &[String], cap: usize) -> String {
         names.join(", ")
     } else {
         format!("{}…", names[..cap].join(", "))
+    }
+}
+
+/// Friendly pull outcome from before/after short HEADs. Pure.
+pub fn pull_status_text(before: Option<&str>, after: Option<&str>) -> String {
+    match (before, after) {
+        (Some(b), Some(a)) if b != a => format!("Updated {b} → {a}"),
+        (Some(b), _) => format!("Already up to date ({b})"),
+        (None, Some(a)) => format!("Updated → {a}"),
+        (None, None) => "Already up to date.".to_string(),
     }
 }
 
@@ -173,6 +186,12 @@ pub trait QuickCopySource {
     /// Repo-wide sync overview: one summary per project (sorted by
     /// project name in implementations).
     fn sync_summaries(&self) -> Vec<SyncSummary>;
+
+    /// Git-pull one project: returns friendly status text
+    /// (`"Updated aaa → bbb"` / `"Already up to date (…)"`), or an
+    /// error (`"not a git repository"` when the project has no
+    /// `.git`).
+    fn pull_project(&mut self, project_id: &str) -> Result<String, String>;
 
     /// Recent clipboard-history entries, newest first (at most
     /// `limit`).
@@ -321,6 +340,8 @@ pub struct InMemoryQuickCopySource {
     fail_with: Option<String>,
     /// Newest-first clipboard history (mirrors the store's 50 cap).
     history: Vec<HistoryRow>,
+    /// Project ids passed to `pull_project`, in order.
+    pulls: Vec<String>,
 }
 
 impl InMemoryQuickCopySource {
@@ -335,7 +356,13 @@ impl InMemoryQuickCopySource {
             deploys: Vec::new(),
             fail_with: None,
             history: Vec::new(),
+            pulls: Vec::new(),
         }
+    }
+
+    /// Every project id passed to `pull_project`, in order.
+    pub fn pulls(&self) -> &[String] {
+        &self.pulls
     }
 
     fn record_history_text(&mut self, text: &str) {
@@ -448,15 +475,22 @@ impl QuickCopySource for InMemoryQuickCopySource {
         Ok("Up to date (demo)".to_string())
     }
 
+    fn pull_project(&mut self, project_id: &str) -> Result<String, String> {
+        self.pulls.push(project_id.to_string());
+        Ok("Already up to date (demo)".to_string())
+    }
+
     fn sync_summaries(&self) -> Vec<SyncSummary> {
         vec![
             SyncSummary {
+                project_id: "dotfiles".to_string(),
                 project_name: "dotfiles".to_string(),
                 stale_names: vec!["old-ci-scripts".to_string()],
                 up_to_date: 2,
                 missing: 1,
             },
             SyncSummary {
+                project_id: "monorepo".to_string(),
                 project_name: "monorepo".to_string(),
                 stale_names: Vec::new(),
                 up_to_date: 3,
@@ -697,12 +731,14 @@ mod tests {
         let many: Vec<String> = (0..7).map(|i| format!("skill-{i}")).collect();
         let summaries = vec![
             SyncSummary {
+                project_id: "dotfiles".to_string(),
                 project_name: "dotfiles".to_string(),
                 stale_names: many,
                 up_to_date: 2,
                 missing: 1,
             },
             SyncSummary {
+                project_id: "monorepo".to_string(),
                 project_name: "monorepo".to_string(),
                 stale_names: Vec::new(),
                 up_to_date: 3,
@@ -778,6 +814,31 @@ mod tests {
         assert_eq!(history.len(), 50);
         assert_eq!(history[0].text, "entry-54");
         assert_eq!(history[49].text, "entry-5");
+    }
+
+    #[test]
+    fn pull_status_text_covers_outcomes_and_fake_records() {
+        assert_eq!(
+            pull_status_text(Some("a1b2c3d"), Some("d4e5f6a")),
+            "Updated a1b2c3d → d4e5f6a"
+        );
+        assert_eq!(
+            pull_status_text(Some("a1b2c3d"), Some("a1b2c3d")),
+            "Already up to date (a1b2c3d)"
+        );
+        assert_eq!(
+            pull_status_text(Some("a1b2c3d"), None),
+            "Already up to date (a1b2c3d)"
+        );
+        assert_eq!(pull_status_text(None, Some("d4e5f6a")), "Updated → d4e5f6a");
+        assert_eq!(pull_status_text(None, None), "Already up to date.");
+
+        let mut source = InMemoryQuickCopySource::demo();
+        assert_eq!(
+            source.pull_project("dotfiles").unwrap(),
+            "Already up to date (demo)"
+        );
+        assert_eq!(source.pulls(), ["dotfiles".to_string()]);
     }
 
     #[test]

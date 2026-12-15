@@ -38,6 +38,9 @@ use crate::settings_model::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SettingsOutput {
     Toast(String),
+    /// Compact-rows density changed: the shell forwards it to the
+    /// Library list container.
+    CompactRowsChanged(bool),
     /// Project roots changed (add/remove): the shell rebuilds its
     /// filesystem watcher with the new root set.
     ProjectsChanged(Vec<PathBuf>),
@@ -94,6 +97,8 @@ pub enum SettingsMsg {
     ExportReportClicked,
     /// Save dialog confirmed: (path, report text captured at click).
     ReportSaveRequested(PathBuf, String),
+    /// Compact-rows toggle flipped.
+    CompactRowsToggled(bool),
     /// "Add source…" clicked (folder picker).
     OpenSourcePicker,
     /// Source folder picked (path).
@@ -222,6 +227,7 @@ pub struct Settings {
     diag_tasks: String,
     diag_portal: String,
     diag_db: String,
+    compact_rows: bool,
 }
 
 impl Settings {
@@ -912,6 +918,16 @@ impl SimpleComponent for Settings {
                                     },
                                 },
                             },
+                            gtk::ToggleButton {
+                                set_label: "Compact rows",
+                                set_halign: gtk::Align::Start,
+                                set_tooltip_text: Some("Use tighter Library rows"),
+                                #[watch]
+                                set_active: model.compact_rows,
+                                connect_toggled[sender] => move |btn| {
+                                    sender.input(SettingsMsg::CompactRowsToggled(btn.is_active()));
+                                },
+                            },
                         },
                     },
 
@@ -1333,7 +1349,7 @@ impl SimpleComponent for Settings {
         let shortcuts_box_widget = gtk4::ListBox::new();
         shortcuts_box_widget.set_selection_mode(gtk4::SelectionMode::None);
         {
-            let rows: Vec<(String, String, String)> = crate::settings_model::SHORTCUT_ACTIONS
+            let mut rows: Vec<(String, String, String)> = crate::settings_model::SHORTCUT_ACTIONS
                 .iter()
                 .map(|(key, label, _)| {
                     (
@@ -1343,10 +1359,21 @@ impl SimpleComponent for Settings {
                     )
                 })
                 .collect();
+            rows.extend(crate::settings_model::GLOBAL_HOTKEY_ACTIONS.iter().map(
+                |(key, label, _)| {
+                    (
+                        key.to_string(),
+                        label.to_string(),
+                        init.source.global_hotkey(key),
+                    )
+                },
+            ));
             fill_shortcuts(&shortcuts_box_widget, &rows, None, sender.input_sender());
         }
 
         let diagnostics_info = init.source.diagnostics();
+
+        let initial_compact_rows = init.source.compact_rows();
 
         let model = Settings {
             source: init.source,
@@ -1388,6 +1415,7 @@ impl SimpleComponent for Settings {
                 "unavailable".to_string()
             },
             diag_db: diagnostics_info.db_path.clone(),
+            compact_rows: initial_compact_rows,
         };
 
         let projects_box = &projects_box_widget;
@@ -1739,12 +1767,19 @@ impl SimpleComponent for Settings {
             }
             SettingsMsg::ShortcutCaptured(action, trigger) => {
                 *self.capture_armed.borrow_mut() = None;
+                let is_global = crate::settings_model::default_global_hotkey(&action).is_some();
                 let label = crate::settings_model::SHORTCUT_ACTIONS
                     .iter()
+                    .chain(crate::settings_model::GLOBAL_HOTKEY_ACTIONS.iter())
                     .find(|(key, _, _)| *key == action.as_str())
                     .map(|(_, label, _)| *label)
                     .unwrap_or("Shortcut");
-                self.status = match self.source.set_shortcut(&action, &trigger) {
+                let persist = if is_global {
+                    self.source.set_global_hotkey(&action, &trigger)
+                } else {
+                    self.source.set_shortcut(&action, &trigger)
+                };
+                self.status = match persist {
                     Ok(()) => format!(
                         "{label} set to {}.",
                         crate::settings_model::shortcut_label(&trigger)
@@ -1754,8 +1789,16 @@ impl SimpleComponent for Settings {
                 self.refresh_shortcuts(sender.input_sender());
             }
             SettingsMsg::ShortcutResetClicked(action) => {
-                if let Some(default) = crate::settings_model::default_shortcut(&action) {
-                    self.status = match self.source.set_shortcut(&action, default) {
+                let default = crate::settings_model::default_shortcut(&action)
+                    .or_else(|| crate::settings_model::default_global_hotkey(&action));
+                if let Some(default) = default {
+                    let is_global = crate::settings_model::default_global_hotkey(&action).is_some();
+                    let persist = if is_global {
+                        self.source.set_global_hotkey(&action, default)
+                    } else {
+                        self.source.set_shortcut(&action, default)
+                    };
+                    self.status = match persist {
                         Ok(()) => format!(
                             "Reset to {}.",
                             crate::settings_model::shortcut_label(default)
@@ -1769,6 +1812,18 @@ impl SimpleComponent for Settings {
                 self.source.reset_shortcuts();
                 self.status = "All shortcuts reset to defaults.".to_string();
                 self.refresh_shortcuts(sender.input_sender());
+            }
+            SettingsMsg::CompactRowsToggled(compact) => {
+                self.compact_rows = compact;
+                self.status = match self.source.set_compact_rows(compact) {
+                    Ok(()) => {
+                        format!("Compact rows {}.", if compact { "on" } else { "off" })
+                    }
+                    Err(error) => error,
+                };
+                let _ = sender.output(SettingsOutput::CompactRowsChanged(
+                    self.source.compact_rows(),
+                ));
             }
             SettingsMsg::AccentSelected(index) => {
                 let value = crate::settings_model::ACCENT_NAMES

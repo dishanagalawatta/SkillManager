@@ -14,6 +14,8 @@ pub struct CommandRow {
     pub id: String,
     pub name: String,
     pub skill_ids: Vec<String>,
+    /// Optional emoji/icon glyph shown before the name.
+    pub icon: Option<String>,
 }
 
 impl CommandRow {
@@ -22,7 +24,22 @@ impl CommandRow {
             id: id.to_string(),
             name: name.to_string(),
             skill_ids,
+            icon: None,
         }
+    }
+
+    pub fn with_icon(mut self, icon: &str) -> Self {
+        self.icon = Some(icon.to_string());
+        self
+    }
+}
+
+/// Dropdown/list label for a command: `"{icon} {name}"` when an icon
+/// glyph is present, else the name. Pure.
+pub fn command_label(name: &str, icon: Option<&str>) -> String {
+    match icon.map(str::trim).filter(|glyph| !glyph.is_empty()) {
+        Some(glyph) => format!("{glyph} {name}"),
+        None => name.to_string(),
     }
 }
 
@@ -42,6 +59,14 @@ pub trait CommandsSource {
 
     /// Remove one skill from a command.
     fn remove_skill(&mut self, command_id: &str, skill_id: &str) -> Result<(), String>;
+
+    /// Rename a command (name trimmed, non-empty). Icon and skills
+    /// are preserved.
+    fn rename_command(&mut self, command_id: &str, name: &str) -> Result<(), String>;
+
+    /// Set (or clear, with `None`/blank) a command's icon glyph.
+    /// Name and skills are preserved.
+    fn set_command_icon(&mut self, command_id: &str, icon: Option<&str>) -> Result<(), String>;
 }
 
 /// DEMO ONLY — in-memory [`CommandsSource`] fake.
@@ -91,6 +116,7 @@ impl CommandsSource for InMemoryCommandsSource {
             id: id.clone(),
             name: name.to_string(),
             skill_ids: Vec::new(),
+            icon: None,
         });
         Ok(id)
     }
@@ -112,6 +138,29 @@ impl CommandsSource for InMemoryCommandsSource {
             return Err(format!("command not found: {command_id}"));
         };
         command.skill_ids.retain(|id| id != skill_id);
+        Ok(())
+    }
+
+    fn rename_command(&mut self, command_id: &str, name: &str) -> Result<(), String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("Command name must not be empty.".to_string());
+        }
+        let Some(command) = self.commands.iter_mut().find(|c| c.id == command_id) else {
+            return Err(format!("command not found: {command_id}"));
+        };
+        command.name = name.to_string();
+        Ok(())
+    }
+
+    fn set_command_icon(&mut self, command_id: &str, icon: Option<&str>) -> Result<(), String> {
+        let Some(command) = self.commands.iter_mut().find(|c| c.id == command_id) else {
+            return Err(format!("command not found: {command_id}"));
+        };
+        command.icon = icon
+            .map(str::trim)
+            .filter(|g| !g.is_empty())
+            .map(str::to_string);
         Ok(())
     }
 }
@@ -152,5 +201,33 @@ mod tests {
         assert!(source.add_skills("nope", &["x".to_string()]).is_err());
         assert!(source.remove_skill("nope", "x").is_err());
         source.remove_skill(&id, "not-present").unwrap();
+    }
+
+    #[test]
+    fn fake_rename_and_icon_preserve_other_fields() {
+        let mut source = InMemoryCommandsSource::demo();
+        let id = source.commands()[0].id.clone();
+
+        source.set_command_icon(&id, Some("🚀")).unwrap();
+        source.rename_command(&id, "  Launched  ").unwrap();
+        let row = source.commands().into_iter().find(|c| c.id == id).unwrap();
+        assert_eq!(row.name, "Launched");
+        assert_eq!(row.icon.as_deref(), Some("🚀"));
+        assert_eq!(row.skill_ids, ["commit-messages"], "skills preserved");
+        assert_eq!(command_label(&row.name, row.icon.as_deref()), "🚀 Launched");
+
+        // Icon-only edit preserves the name; blank clears the icon.
+        source.set_command_icon(&id, Some("  ")).unwrap();
+        let row = source.commands().into_iter().find(|c| c.id == id).unwrap();
+        assert_eq!(row.icon, None);
+        assert_eq!(row.name, "Launched");
+
+        assert!(source.rename_command(&id, " ").is_err());
+        assert!(source.rename_command("nope", "x").is_err());
+        assert!(source.set_command_icon("nope", Some("x")).is_err());
+
+        assert_eq!(command_label("Plain", None), "Plain");
+        assert_eq!(command_label("Plain", Some("")), "Plain");
+        assert_eq!(command_label("Plain", Some("⭐")), "⭐ Plain");
     }
 }

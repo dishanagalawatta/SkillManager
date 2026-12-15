@@ -97,6 +97,8 @@ pub struct CommandRequest {
     /// `true` captures stdout/stderr; `false` discards them (required for
     /// forking selection owners such as `wl-copy` — see module docs).
     pub capture_output: bool,
+    /// Working directory for the child process; `None` inherits ours.
+    pub cwd: Option<PathBuf>,
 }
 
 impl CommandRequest {
@@ -106,6 +108,7 @@ impl CommandRequest {
             args: Vec::new(),
             stdin: None,
             capture_output: true,
+            cwd: None,
         }
     }
 
@@ -121,6 +124,12 @@ impl CommandRequest {
 
     pub fn capture_output(mut self, capture: bool) -> Self {
         self.capture_output = capture;
+        self
+    }
+
+    /// Run the child with `path` as its working directory.
+    pub fn current_dir(mut self, path: impl Into<PathBuf>) -> Self {
+        self.cwd = Some(path.into());
         self
     }
 }
@@ -192,6 +201,9 @@ impl CommandRunner for StdCommandRunner {
 
         let mut cmd = Command::new(&program_path);
         cmd.args(&request.args);
+        if let Some(cwd) = &request.cwd {
+            cmd.current_dir(cwd);
+        }
         // Port of Python `linux.get_clean_env`: bundled-appimages/frozen
         // builds leak a private LD_LIBRARY_PATH that breaks host binaries.
         match std::env::var_os("LD_LIBRARY_PATH_ORIG") {
@@ -268,6 +280,7 @@ pub struct RecordedCall {
     pub args: Vec<String>,
     pub stdin: Option<Vec<u8>>,
     pub capture_output: bool,
+    pub cwd: Option<PathBuf>,
 }
 
 /// Recording, scriptable [`CommandRunner`] for tests.
@@ -364,6 +377,7 @@ impl CommandRunner for FakeCommandRunner {
             args: request.args.clone(),
             stdin: request.stdin.clone(),
             capture_output: request.capture_output,
+            cwd: request.cwd.clone(),
         });
         let scripted = self
             .lock_scripts()
@@ -462,6 +476,34 @@ mod tests {
             .run(&CommandRequest::new("sm-platform-no-such-binary-xyz"))
             .expect_err("missing binary");
         assert!(matches!(err, CommandError::NotFound { .. }), "{err}");
+    }
+
+    #[test]
+    fn std_runner_applies_current_dir() {
+        let dir = crate::test_support::temp_dir("cwd");
+        let runner = StdCommandRunner::new();
+
+        let out = runner
+            .run(&CommandRequest::new("pwd").current_dir(dir.clone()))
+            .expect("pwd runs");
+        assert!(out.success);
+        let reported = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(
+            reported.trim(),
+            dir.canonicalize()
+                .expect("canonical temp dir")
+                .display()
+                .to_string()
+        );
+
+        // Default (no cwd) records None on the fake side too.
+        let fake = FakeCommandRunner::new();
+        let _ = fake.run(&CommandRequest::new("true"));
+        assert_eq!(fake.calls()[0].cwd, None);
+        let _ = fake.run(&CommandRequest::new("true").current_dir(dir.join("sub")));
+        assert_eq!(fake.calls()[1].cwd, Some(dir.join("sub")));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

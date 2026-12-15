@@ -37,6 +37,8 @@ pub fn css() -> String {
 .sm-group-header { background-color: alpha(@view_fg_color, 0.06); }
 .sm-batch-bar { background-color: alpha(@accent_color, 0.12); border-radius: 8px; padding: 6px; }
 .sm-picked-swatch { border-radius: 6px; border: 1px solid alpha(@view_fg_color, 0.35); }
+.sm-compact .sk-row { padding: 2px 0; }
+.sm-compact .sm-icon-tile { min-height: 24px; min-width: 24px; padding: 3px; }
 .sm-nav-library { color: @blue_3; }
 .sm-nav-quickcopy { color: @purple_3; }
 .sm-nav-settings { color: alpha(@view_fg_color, 0.55); }
@@ -187,6 +189,8 @@ mod tests {
             ".sm-group-header",
             ".sm-batch-bar",
             ".sm-picked-swatch",
+            ".sm-compact",
+            ".sk-row",
             ".sm-nav-library",
             ".sm-nav-quickcopy",
             ".sm-nav-settings",

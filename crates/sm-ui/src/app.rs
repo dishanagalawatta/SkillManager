@@ -105,6 +105,8 @@ pub enum AppMsg {
     CycleAppearance,
     /// Escape (global fallback): clear Library search when visible.
     ClearSearch,
+    /// Density changed in Settings: forward to the Library list.
+    CompactRowsChanged(bool),
     /// Project roots changed (Settings add/remove): rebuild the watcher.
     WatcherRootsChanged(Vec<PathBuf>),
     /// Periodic watcher poll (1000ms local timeout).
@@ -180,6 +182,8 @@ pub struct AppInit {
     /// last-page persistence owned by the shell itself (the Settings
     /// page holds its own instance over the same store).
     pub window_source: Box<dyn crate::settings_model::SettingsSource>,
+    /// System-wide hotkey port (portal-backed in production).
+    pub hotkeys: Arc<dyn sm_domain::HotkeyPort>,
     pub snap: Arc<dyn crate::library_model::SnapSource>,
     pub initial: crate::InitialAction,
     pub clipboard: Arc<dyn sm_domain::ClipboardPort>,
@@ -218,6 +222,7 @@ pub struct App {
         std::sync::mpsc::Receiver<sm_core::watcher::RefreshNotice>,
     )>,
     watcher_roots: Vec<PathBuf>,
+    hotkeys: Arc<dyn sm_domain::HotkeyPort>,
 }
 
 /// Shipped app icon name (installed by the .deb into
@@ -616,6 +621,27 @@ impl SimpleComponent for App {
         // Persisted accent + font (applied before first frame).
         crate::theme::apply_accent(&window_source.borrow().accent());
         apply_font_family(&window_source.borrow().font_family());
+        // System-wide hotkeys (portal): register persisted triggers.
+        // Errors toast once widgets exist (only when the port claims
+        // availability — an unavailable port keeps the Settings
+        // guidance text accurate by design).
+        let hotkey_register_error = if init.hotkeys.is_available() {
+            let mut first_error: Option<String> = None;
+            for (action, _, _) in crate::settings_model::GLOBAL_HOTKEY_ACTIONS {
+                if let Some(id) = crate::settings_model::global_hotkey_id(action) {
+                    let trigger = window_source.borrow().global_hotkey(action);
+                    if let Err(error) = init.hotkeys.register(id, &trigger)
+                        && first_error.is_none()
+                    {
+                        first_error = Some(error.to_string());
+                    }
+                }
+            }
+            first_error
+        } else {
+            None
+        };
+        let initial_compact_rows = window_source.borrow().compact_rows();
         // Persisted shortcut bindings for the window controller
         // (invalid stored triggers fall back to defaults there).
         let shortcut_bindings: Vec<(&'static str, String, AppMsg)> =
@@ -686,6 +712,7 @@ impl SimpleComponent for App {
                 source: init.source,
                 clipboard: Arc::clone(&init.clipboard),
                 snap: Arc::clone(&init.snap),
+                compact_rows: initial_compact_rows,
                 opener: Arc::clone(&init.opener),
             })
             .forward(sender.input_sender(), |output| match output {
@@ -713,12 +740,16 @@ impl SimpleComponent for App {
                 crate::settings::SettingsOutput::ProjectsChanged(roots) => {
                     AppMsg::WatcherRootsChanged(roots)
                 }
+                crate::settings::SettingsOutput::CompactRowsChanged(compact) => {
+                    AppMsg::CompactRowsChanged(compact)
+                }
             });
 
         let updates = crate::updates::Updates::builder()
             .launch(crate::updates::UpdatesInit {
                 source: init.updates_source,
                 packages: init.packages_source,
+                opener: Arc::clone(&init.opener),
             })
             .forward(sender.input_sender(), |output| match output {
                 crate::updates::UpdatesOutput::Toast(text) => AppMsg::ShowToast(text),
@@ -770,6 +801,7 @@ impl SimpleComponent for App {
             appearance,
             watcher: initial_watcher,
             watcher_roots: initial_watcher_roots,
+            hotkeys: Arc::clone(&init.hotkeys),
         };
 
         let brand_block = &brand_block_widget;
@@ -842,7 +874,10 @@ impl SimpleComponent for App {
         if let Some(error) = &watcher_error {
             model.show_toast(&format!("File watching unavailable: {error}"));
         }
-        if model.watcher.is_some() {
+        if let Some(error) = &hotkey_register_error {
+            model.show_toast(&format!("Global hotkeys unavailable: {error}"));
+        }
+        if model.watcher.is_some() || model.hotkeys.is_available() {
             let poll_sender = sender.input_sender().clone();
             gtk4::glib::timeout_add_local(std::time::Duration::from_millis(1000), move || {
                 poll_sender.emit(AppMsg::PollWatcher);
@@ -888,7 +923,25 @@ impl SimpleComponent for App {
             AppMsg::WatcherRootsChanged(roots) => {
                 self.rebuild_watcher(roots);
             }
+            AppMsg::CompactRowsChanged(compact) => {
+                self.library
+                    .sender()
+                    .emit(crate::library::LibraryMsg::SetCompactRows(compact));
+            }
             AppMsg::PollWatcher => {
+                // System-wide hotkey activations first.
+                for event in self.hotkeys.drain_events() {
+                    match event.id.as_str() {
+                        "snap" => {
+                            self.library
+                                .sender()
+                                .emit(crate::library::LibraryMsg::OpenSnapDialog);
+                        }
+                        "library" => self.select_page(Page::Library),
+                        "quickcopy" => self.select_page(Page::QuickCopy),
+                        _ => {}
+                    }
+                }
                 // Drain every pending notice, then one refresh+toast.
                 let mut noticed = false;
                 let mut disconnected = false;

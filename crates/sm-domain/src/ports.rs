@@ -59,6 +59,8 @@ pub trait SkillRepo: Send + Sync {
 /// Command bundles and their ordered skill links.
 pub trait CommandRepo: Send + Sync {
     fn insert_command(&self, command: &Command) -> DomainResult<()>;
+    /// Update name/icon of an existing command row.
+    fn update_command(&self, command: &Command) -> DomainResult<()>;
     fn list_commands(&self) -> DomainResult<Vec<Command>>;
     fn delete_command(&self, id: CommandId) -> DomainResult<()>;
     fn set_command_skills(&self, id: CommandId, skills: &[SkillId]) -> DomainResult<()>;
@@ -94,6 +96,12 @@ pub trait CollectionRepo: Send + Sync {
     fn collection_projects(&self, id: CollectionId) -> DomainResult<Vec<ProjectId>>;
 }
 
+/// Running external tools (e.g. `npx`) on behalf of services.
+/// Returns captured stdout (tail-truncated by implementations on error paths).
+pub trait ProcessPort: Send + Sync {
+    fn run(&self, program: &str, args: &[&str], cwd: &Path) -> DomainResult<String>;
+}
+
 /// Opening paths with the desktop's default handler / file manager.
 pub trait OpenerPort: Send + Sync {
     /// Open the path with its default application (`xdg-open`).
@@ -117,10 +125,23 @@ pub trait PastePort: Send + Sync {
 
 /// Global hotkeys. `register` binds a stable string id (e.g. `"snap"`) to a
 /// key sequence; activations arrive on the platform event channel.
+/// One global-hotkey activation delivered by a port implementation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HotkeyEvent {
+    /// The id passed to `register` (e.g. `"snap"`).
+    pub id: String,
+}
+
 pub trait HotkeyPort: Send + Sync {
     fn is_available(&self) -> bool;
     fn register(&self, id: &str, sequence: &str) -> DomainResult<()>;
     fn unregister(&self, id: &str) -> DomainResult<()>;
+    /// Drain pending activations (non-blocking, FIFO). Adapters with a
+    /// live event source (portal sessions) queue events here; the UI
+    /// polls this from its main loop. Default: no live events.
+    fn drain_events(&self) -> Vec<HotkeyEvent> {
+        Vec::new()
+    }
 }
 
 /// Screenshot capture (portal-backed on Wayland).
@@ -173,4 +194,6 @@ pub trait GitPort: Send + Sync {
     fn fetch(&self, repo: &Path) -> DomainResult<()>;
     /// Working-tree paths with local changes (staged or unstaged).
     fn changed_files(&self, repo: &Path) -> DomainResult<Vec<PathBuf>>;
+    /// Fast-forward pull from the configured remote (`git pull --ff-only`).
+    fn pull(&self, repo: &Path) -> DomainResult<()>;
 }

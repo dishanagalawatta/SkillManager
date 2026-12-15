@@ -19,7 +19,7 @@ use gtk4::prelude::*;
 use relm4::prelude::*;
 use sm_core::formats::ClientKind;
 
-use crate::commands_model::{CommandRow, CommandsSource};
+use crate::commands_model::{CommandRow, CommandsSource, command_label};
 use crate::quick_copy_model::{
     HistoryRow, QuickCopySource, QuickProjectRow, QuickSkillRow, client_logo, copy_status_for,
     format_time, history_preview, reference_for, sync_overview_headline, sync_overview_text,
@@ -119,6 +119,13 @@ pub enum QuickCopyMsg {
     HistoryEntryClicked(String),
     /// "Clear" under the clipboard history.
     ClearHistoryClicked,
+    /// Per-project "Pull" in the deploy overview (project id).
+    PullProject(String),
+    /// Commands "Edit" clicked (opens the edit dialog for the
+    /// currently selected command).
+    EditCommandClicked,
+    /// Command edit-dialog Save: (command_id, name, icon).
+    CommandEditSave(String, String, Option<String>),
 }
 
 pub struct QuickCopy {
@@ -129,8 +136,13 @@ pub struct QuickCopy {
     skills: Vec<QuickSkillRow>,
     client: ClientKind,
     status: String,
-    /// Repo-wide sync overview text (empty = hidden).
-    sync_overview: String,
+    /// Repo-wide sync summaries (empty = overview hidden).
+    sync_summaries: Vec<crate::quick_copy_model::SyncSummary>,
+    /// Sync overview list widget.
+    sync_list: gtk4::ListBox,
+    /// Open command-edit dialog window + error label.
+    command_edit_window: Option<gtk4::Window>,
+    command_edit_status: Option<gtk4::Label>,
     /// Kept so project changes can rebuild the rows in place.
     skills_list: gtk4::ListBox,
     /// Format pill handles by kind (for the selected-accent class).
@@ -174,7 +186,11 @@ impl QuickCopy {
         if self.selected_command >= self.command_rows.len() {
             self.selected_command = self.command_rows.len().saturating_sub(1);
         }
-        let labels: Vec<String> = self.command_rows.iter().map(|c| c.name.clone()).collect();
+        let labels: Vec<String> = self
+            .command_rows
+            .iter()
+            .map(|c| command_label(&c.name, c.icon.as_deref()))
+            .collect();
         fill_dropdown(&self.commands_dropdown, &labels, self.selected_command);
         self.refresh_command_skills(sender);
     }
@@ -182,6 +198,128 @@ impl QuickCopy {
     fn refresh_history(&mut self, sender: &relm4::Sender<QuickCopyMsg>) {
         self.history_rows = self.source.history(50);
         fill_history(&self.history_list, &self.history_rows, sender);
+    }
+
+    fn refresh_sync_summaries(&mut self, sender: &relm4::Sender<QuickCopyMsg>) {
+        self.sync_summaries = self.source.sync_summaries();
+        let summaries = self.sync_summaries.clone();
+        fill_sync_rows(&self.sync_list, &summaries, sender);
+    }
+
+    fn clear_sync_summaries(&mut self, sender: &relm4::Sender<QuickCopyMsg>) {
+        self.sync_summaries.clear();
+        fill_sync_rows(&self.sync_list, &[], sender);
+    }
+
+    /// Modal command-edit window: name entry, icon entry + emoji
+    /// picker popover, Save/Cancel. Save routes through
+    /// `CommandEditSave`; the window closes on success (handler).
+    fn open_command_edit(&mut self, command: &CommandRow, sender: &ComponentSender<Self>) {
+        let parent = self
+            .skills_list
+            .root()
+            .and_then(|root| root.downcast::<gtk4::Window>().ok());
+
+        let window = gtk4::Window::new();
+        window.set_title(Some("Edit command"));
+        window.set_modal(true);
+        window.set_default_size(440, 230);
+        if let Some(parent) = &parent {
+            window.set_transient_for(Some(parent));
+            window.set_destroy_with_parent(true);
+        }
+
+        let content = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+        content.set_margin_all(14);
+
+        let heading = gtk4::Label::new(Some("Edit command"));
+        heading.set_xalign(0.0);
+        heading.add_css_class("title-2");
+        content.append(&heading);
+
+        let name_entry = gtk4::Entry::new();
+        name_entry.set_text(&command.name);
+        name_entry.update_property(&[gtk4::accessible::Property::Label("Command name")]);
+        content.append(&name_entry);
+
+        let icon_entry = gtk4::Entry::new();
+        icon_entry.set_text(command.icon.as_deref().unwrap_or(""));
+        icon_entry.set_placeholder_text(Some("Icon (emoji or text)"));
+        icon_entry.update_property(&[gtk4::accessible::Property::Label("Command icon")]);
+
+        let emoji_button = gtk4::Button::new();
+        emoji_button.set_label("😀 Pick emoji");
+        emoji_button.set_tooltip_text(Some("Open the emoji picker"));
+        let chooser = gtk4::EmojiChooser::new();
+        let icon_entry_for_chooser = icon_entry.clone();
+        let popover = gtk4::Popover::new();
+        popover.set_child(Some(&chooser));
+        {
+            let popover_for_pick = popover.clone();
+            chooser.connect_emoji_picked(move |_chooser, glyph| {
+                icon_entry_for_chooser.set_text(glyph);
+                popover_for_pick.popdown();
+            });
+        }
+        popover.set_parent(&emoji_button);
+        {
+            let popover = popover.clone();
+            emoji_button.connect_clicked(move |_| {
+                popover.popup();
+            });
+        }
+
+        let icon_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        icon_row.append(&icon_entry);
+        icon_row.append(&emoji_button);
+        content.append(&icon_row);
+
+        let status = gtk4::Label::new(None);
+        status.set_xalign(0.0);
+        status.set_wrap(true);
+        status.set_visible(false);
+        content.append(&status);
+
+        let cancel_button = gtk4::Button::new();
+        cancel_button.set_label("Cancel");
+        {
+            let window = window.clone();
+            cancel_button.connect_clicked(move |_| window.close());
+        }
+
+        let save_button = gtk4::Button::new();
+        save_button.set_label("Save");
+        save_button.add_css_class("suggested-action");
+        {
+            let command_id = command.id.clone();
+            let name_entry = name_entry.clone();
+            let icon_entry = icon_entry.clone();
+            let save_sender = sender.input_sender().clone();
+            save_button.connect_clicked(move |_| {
+                let icon_text = icon_entry.text().to_string();
+                let icon = if icon_text.trim().is_empty() {
+                    None
+                } else {
+                    Some(icon_text)
+                };
+                save_sender.emit(QuickCopyMsg::CommandEditSave(
+                    command_id.clone(),
+                    name_entry.text().to_string(),
+                    icon,
+                ));
+            });
+        }
+
+        let action_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        action_row.append(&cancel_button);
+        save_button.set_hexpand(true);
+        action_row.append(&save_button);
+        content.append(&action_row);
+
+        window.set_child(Some(&content));
+        self.command_edit_window = Some(window.clone());
+        self.command_edit_status = Some(status);
+        window.present();
     }
 
     fn refresh_command_skills(&mut self, sender: &relm4::Sender<QuickCopyMsg>) {
@@ -412,6 +550,51 @@ fn fill_history(list: &gtk4::ListBox, rows: &[HistoryRow], sender: &relm4::Sende
     }
 }
 
+/// One deploy-overview row: summary text + per-project Pull button.
+fn fill_sync_rows(
+    list: &gtk4::ListBox,
+    summaries: &[crate::quick_copy_model::SyncSummary],
+    sender: &relm4::Sender<QuickCopyMsg>,
+) {
+    while let Some(child) = list.first_child() {
+        list.remove(&child);
+    }
+    for summary in summaries {
+        let content = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        content.set_margin_start(12);
+        content.set_margin_end(12);
+        content.set_margin_top(4);
+        content.set_margin_bottom(4);
+
+        let label = gtk4::Label::new(Some(&sync_overview_text(std::slice::from_ref(summary))));
+        label.set_xalign(0.0);
+        label.set_hexpand(true);
+        label.set_wrap(true);
+        label.set_justify(gtk4::Justification::Left);
+        label.set_selectable(true);
+        content.append(&label);
+
+        if !summary.project_id.is_empty() {
+            let pull_button = gtk4::Button::new();
+            pull_button.set_label("Pull");
+            pull_button.set_valign(gtk4::Align::Center);
+            let accessible = format!("Pull latest changes for {}", summary.project_name);
+            pull_button.set_tooltip_text(Some(&accessible));
+            pull_button.update_property(&[gtk4::accessible::Property::Label(&accessible)]);
+            let project_id = summary.project_id.clone();
+            let pull_sender = sender.clone();
+            pull_button.connect_clicked(move |_| {
+                pull_sender.emit(QuickCopyMsg::PullProject(project_id.clone()));
+            });
+            content.append(&pull_button);
+        }
+
+        let row = gtk4::ListBoxRow::new();
+        row.set_child(Some(&content));
+        list.append(&row);
+    }
+}
+
 /// Replace the ListBox contents with `skills` (project switch).
 fn fill_skills_list(
     list: &gtk4::ListBox,
@@ -496,6 +679,13 @@ impl SimpleComponent for QuickCopy {
 
                 #[local_ref]
                 commands_dropdown -> gtk::DropDown {},
+                gtk::Button {
+                    set_label: "Edit",
+                    set_tooltip_text: Some("Edit the selected command's name and icon"),
+                    connect_clicked[sender] => move |_| {
+                        sender.input(QuickCopyMsg::EditCommandClicked);
+                    },
+                },
                 #[local_ref]
                 command_entry -> gtk::Entry {},
                 #[local_ref]
@@ -566,17 +756,14 @@ impl SimpleComponent for QuickCopy {
                 set_transition_type: gtk::RevealerTransitionType::SlideUp,
                 set_transition_duration: 200,
                 #[watch]
-                set_reveal_child: !model.sync_overview.is_empty(),
+                set_reveal_child: !model.sync_summaries.is_empty(),
 
                 #[wrap(Some)]
-                set_child = &gtk::Label {
-                    #[watch]
-                    set_label: &model.sync_overview,
-                    set_xalign: 0.0,
-                    set_wrap: true,
-                    set_justify: gtk::Justification::Left,
-                    set_selectable: true,
-                    add_css_class: "sm-page-subtitle",
+                set_child = &gtk::ScrolledWindow {
+                    set_max_content_height: 180,
+                    set_propagate_natural_height: true,
+                    #[local_ref]
+                    sync_box -> gtk::ListBox {}
                 },
             },
 
@@ -662,7 +849,10 @@ impl SimpleComponent for QuickCopy {
         // Commands section widgets.
         let command_rows = init.commands.commands();
         let commands_dropdown_widget = {
-            let labels: Vec<String> = command_rows.iter().map(|c| c.name.clone()).collect();
+            let labels: Vec<String> = command_rows
+                .iter()
+                .map(|c| command_label(&c.name, c.icon.as_deref()))
+                .collect();
             let label_refs: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
             let string_list = gtk4::StringList::new(&label_refs);
             let dropdown = gtk4::DropDown::builder()
@@ -821,6 +1011,10 @@ impl SimpleComponent for QuickCopy {
             pills_box_widget.append(&pill);
         }
 
+        // Deploy-overview rows list (imperative; see fill_sync_rows).
+        let sync_box_widget = gtk4::ListBox::new();
+        sync_box_widget.set_selection_mode(gtk4::SelectionMode::None);
+
         // Clipboard history list (imperative rows; see fill_history).
         let history_rows = init.source.history(50);
         let history_box_widget = gtk4::ListBox::new();
@@ -834,7 +1028,10 @@ impl SimpleComponent for QuickCopy {
             skills,
             client: ClientKind::ClaudeCode,
             status: String::new(),
-            sync_overview: String::new(),
+            sync_summaries: Vec::new(),
+            sync_list: sync_box_widget.clone(),
+            command_edit_window: None,
+            command_edit_status: None,
             skills_list: skills_box_widget.clone(),
             pills,
             selected_skill_idx: 0,
@@ -852,6 +1049,7 @@ impl SimpleComponent for QuickCopy {
         };
 
         let history_box = &history_box_widget;
+        let sync_box = &sync_box_widget;
         let project_dropdown = &project_dropdown_widget;
         let skills_box = &skills_box_widget;
         let pills_box = &pills_box_widget;
@@ -879,7 +1077,7 @@ impl SimpleComponent for QuickCopy {
                 self.skills = self.skills_for_project(index as usize);
                 self.selected_skill_idx = 0;
                 self.status.clear();
-                self.sync_overview.clear();
+                self.clear_sync_summaries(sender.input_sender());
                 fill_skills_list(&self.skills_list, &self.skills, sender.input_sender());
             }
             QuickCopyMsg::ClientSelected(client) => {
@@ -922,8 +1120,11 @@ impl SimpleComponent for QuickCopy {
                     self.refresh_commands(sender.input_sender());
                     if let Some(position) = self.command_rows.iter().position(|c| c.id == new_id) {
                         self.selected_command = position;
-                        let labels: Vec<String> =
-                            self.command_rows.iter().map(|c| c.name.clone()).collect();
+                        let labels: Vec<String> = self
+                            .command_rows
+                            .iter()
+                            .map(|c| command_label(&c.name, c.icon.as_deref()))
+                            .collect();
                         fill_dropdown(&self.commands_dropdown, &labels, position);
                         self.refresh_command_skills(sender.input_sender());
                     }
@@ -976,7 +1177,7 @@ impl SimpleComponent for QuickCopy {
                 self.deploy_symlink = symlink;
             }
             QuickCopyMsg::DeployCheckClicked => {
-                self.sync_overview.clear();
+                self.clear_sync_summaries(sender.input_sender());
                 let skill_id = self
                     .all_skills
                     .get(self.selected_deploy_skill)
@@ -996,7 +1197,7 @@ impl SimpleComponent for QuickCopy {
                 }
             }
             QuickCopyMsg::DeployClicked => {
-                self.sync_overview.clear();
+                self.clear_sync_summaries(sender.input_sender());
                 let skill_id = self
                     .all_skills
                     .get(self.selected_deploy_skill)
@@ -1022,9 +1223,51 @@ impl SimpleComponent for QuickCopy {
             }
             QuickCopyMsg::CheckAllClicked => {
                 let summaries = self.source.sync_summaries();
-                self.sync_overview = sync_overview_text(&summaries);
                 self.status = sync_overview_headline(&summaries);
+                self.sync_summaries = summaries;
+                let rows = self.sync_summaries.clone();
+                fill_sync_rows(&self.sync_list, &rows, sender.input_sender());
                 let _ = sender.output(QuickCopyOutput::Toast(self.status.clone()));
+            }
+            QuickCopyMsg::PullProject(project_id) => {
+                self.status = match self.source.pull_project(&project_id) {
+                    Ok(text) => text,
+                    Err(error) => error,
+                };
+                self.refresh_sync_summaries(sender.input_sender());
+                let _ = sender.output(QuickCopyOutput::Toast(self.status.clone()));
+            }
+            QuickCopyMsg::EditCommandClicked => {
+                if let Some(command) = self.selected_command_row().cloned() {
+                    self.open_command_edit(&command, &sender);
+                } else {
+                    self.status = "No command selected.".to_string();
+                }
+            }
+            QuickCopyMsg::CommandEditSave(id, name, icon) => {
+                let error = self
+                    .commands_source
+                    .rename_command(&id, &name)
+                    .and_then(|()| self.commands_source.set_command_icon(&id, icon.as_deref()))
+                    .err();
+                match error {
+                    Some(error) => {
+                        if let Some(label) = &self.command_edit_status {
+                            label.set_text(&error);
+                            label.set_visible(true);
+                        }
+                        self.status = error;
+                    }
+                    None => {
+                        self.status = format!("Command updated to '{}'.", name.trim());
+                        self.refresh_commands(sender.input_sender());
+                        if let Some(window) = self.command_edit_window.take() {
+                            window.close();
+                        }
+                        self.command_edit_status = None;
+                        let _ = sender.output(QuickCopyOutput::Toast(self.status.clone()));
+                    }
+                }
             }
             QuickCopyMsg::HistoryEntryClicked(text) => {
                 let result = self.source.copy_history_text(&text);

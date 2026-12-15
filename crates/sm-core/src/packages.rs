@@ -237,6 +237,19 @@ pub fn check_for_update(
     }
 }
 
+/// Pull (fast-forward) a package repo and report how `HEAD` moved:
+/// capture `HEAD`, `git pull --ff-only` via the port, capture again.
+/// Unlike [`check_for_update`] this always returns the
+/// before/after pair (equal when the pull was a no-op) — callers
+/// performing an actual update need the resulting version either
+/// way. Errors abort before any second capture.
+pub fn pull_package(git: &dyn GitPort, repo: &Path) -> Result<UpdateCheck, PackageError> {
+    let before = git.head_short(repo)?;
+    git.pull(repo)?;
+    let after = git.head_short(repo)?;
+    Ok(UpdateCheck { before, after })
+}
+
 /// Probe `dest` before cloning: `Ok(false)` = absent, `Ok(true)` =
 /// pre-existing empty directory (clone may proceed), `Err` = refuse.
 fn probe_destination(dest: &Path) -> Result<bool, PackageError> {
@@ -294,12 +307,16 @@ mod tests {
     struct FakeGitPort {
         clone_calls: Mutex<Vec<(String, PathBuf)>>,
         fetch_calls: Mutex<Vec<PathBuf>>,
+        pull_calls: Mutex<Vec<PathBuf>>,
         head_calls: Mutex<Vec<PathBuf>>,
         head: Mutex<Option<String>>,
         /// When `Some(next)`, `fetch` sets the current head to `next`.
         head_after_fetch: Mutex<Option<Option<String>>>,
+        /// When `Some(next)`, `pull` sets the current head to `next`.
+        head_after_pull: Mutex<Option<Option<String>>>,
         clone_behaviour: CloneBehaviour,
         fetch_error: bool,
+        pull_error: bool,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -317,11 +334,14 @@ mod tests {
             FakeGitPort {
                 clone_calls: Mutex::new(Vec::new()),
                 fetch_calls: Mutex::new(Vec::new()),
+                pull_calls: Mutex::new(Vec::new()),
                 head_calls: Mutex::new(Vec::new()),
                 head: Mutex::new(head),
                 head_after_fetch: Mutex::new(None),
+                head_after_pull: Mutex::new(None),
                 clone_behaviour,
                 fetch_error: false,
+                pull_error: false,
             }
         }
 
@@ -332,12 +352,23 @@ mod tests {
             fake
         }
 
+        /// Fake whose `pull` advances HEAD from `before` to `after`.
+        fn advancing_pull(before: Option<String>, after: Option<String>) -> Self {
+            let fake = Self::new(before, CloneBehaviour::PlantSkill);
+            *fake.head_after_pull.lock().unwrap() = Some(after);
+            fake
+        }
+
         fn clone_calls(&self) -> MutexGuard<'_, Vec<(String, PathBuf)>> {
             self.clone_calls.lock().unwrap()
         }
 
         fn fetch_calls(&self) -> MutexGuard<'_, Vec<PathBuf>> {
             self.fetch_calls.lock().unwrap()
+        }
+
+        fn pull_calls(&self) -> MutexGuard<'_, Vec<PathBuf>> {
+            self.pull_calls.lock().unwrap()
         }
 
         fn head_calls(&self) -> MutexGuard<'_, Vec<PathBuf>> {
@@ -396,6 +427,17 @@ mod tests {
 
         fn changed_files(&self, _repo: &Path) -> DomainResult<Vec<PathBuf>> {
             Ok(Vec::new())
+        }
+
+        fn pull(&self, repo: &Path) -> DomainResult<()> {
+            self.pull_calls.lock().unwrap().push(repo.to_path_buf());
+            if self.pull_error {
+                return Err(DomainError::Storage("fake pull failure".to_string()));
+            }
+            if let Some(next) = self.head_after_pull.lock().unwrap().clone() {
+                *self.head.lock().unwrap() = next;
+            }
+            Ok(())
         }
     }
 
@@ -659,6 +701,63 @@ mod tests {
             git.head_calls().len(),
             1,
             "no second capture after failed fetch"
+        );
+    }
+
+    #[test]
+    fn pull_package_reports_head_moved_by_pull() {
+        let repo = Path::new("/repos/demo");
+        let git =
+            FakeGitPort::advancing_pull(Some("aaa1111".to_string()), Some("bbb2222".to_string()));
+
+        let check = pull_package(&git, repo).unwrap();
+
+        assert_eq!(
+            check,
+            UpdateCheck {
+                before: Some("aaa1111".to_string()),
+                after: Some("bbb2222".to_string()),
+            }
+        );
+        assert_eq!(*git.pull_calls(), vec![repo.to_path_buf()]);
+        assert_eq!(git.head_calls().len(), 2);
+        assert!(
+            git.fetch_calls().is_empty(),
+            "pull must not fetch separately"
+        );
+    }
+
+    #[test]
+    fn pull_package_unchanged_head_still_returns_pair() {
+        let repo = Path::new("/repos/demo");
+        let git = FakeGitPort::new(Some("aaa1111".to_string()), CloneBehaviour::PlantSkill);
+
+        let check = pull_package(&git, repo).unwrap();
+
+        // pull_package always returns the pair (unlike check_for_update's Option).
+        assert_eq!(
+            check,
+            UpdateCheck {
+                before: Some("aaa1111".to_string()),
+                after: Some("aaa1111".to_string()),
+            }
+        );
+        assert_eq!(*git.pull_calls(), vec![repo.to_path_buf()]);
+    }
+
+    #[test]
+    fn pull_package_propagates_pull_failure() {
+        let repo = Path::new("/repos/demo");
+        let mut git = FakeGitPort::new(Some("aaa1111".to_string()), CloneBehaviour::PlantSkill);
+        git.pull_error = true;
+
+        let err = pull_package(&git, repo).unwrap_err();
+
+        assert!(matches!(err, PackageError::Git(_)), "{err:?}");
+        assert_eq!(
+            git.head_calls().len(),
+            1,
+            "no second capture after failed pull"
         );
     }
 }

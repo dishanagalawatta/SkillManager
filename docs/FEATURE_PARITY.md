@@ -9,7 +9,7 @@
 | Feature (old) | Rust today | Status | Batch |
 |---|---|---|---|
 | Search (Ctrl+F) | Text search + FTS store; Ctrl+F focuses (P2) | ✅ | — |
-| Category tree (main_category grouping, expand/collapse) | Group-by-category toggle with header rows (P2); expand/collapse | 🟡 grouping done, collapse n/a | — |
+| Category tree (main_category grouping, expand/collapse) | Group-by-category with collapsible headers (P2+P5) | ✅ | — |
 | Filter pills (starred/essential/archived/project/collection) | Starred/Archived toggles + project dropdown + collection dropdown (P2) | ✅ | — |
 | Star / archive / essentials | Star + archive toggles (persistent) | ✅ | — |
 | Multi-select + batch ops | GtkMultiSelection + batch bar (Star/Archive/Copy refs/Clear) | ✅ | — |
@@ -17,7 +17,7 @@
 | Inspector: metadata, preview, references | Metadata + markdown Contents + References list (P3) | ✅ | — |
 | Annotations (points/redactions editor) | Snap redaction editor (P3) + skill annotations editor in Inspector (P4) | ✅ | — |
 | Reveal/open skill in editor/files | Reveal in Files via XdgOpener (P3) | ✅ | — |
-| Compact/comfortable density setting | Fixed rows; font-family setting landed | 🟡 font ✅, density ❌ | P5 |
+| Compact/comfortable density setting | Compact rows toggle persisted + applied (P5) | ✅ | — |
 
 ## QuickCopy, Commands, Deploy
 
@@ -25,19 +25,19 @@
 |---|---|---|---|
 | Per-client reference formats (6 clients) | ✅ incl. brand logos | ✅ | — |
 | Project cycling | Project dropdown | ✅ | — |
-| Custom commands CRUD + carry dialog | Create/add-selected/remove (no edit/rename, no emoji/icon picker) | 🟡 | P2 (edit deferred P3) |
+| Custom commands CRUD + carry dialog | Create/add/remove + Edit dialog (rename + emoji icon via GtkEmojiChooser) (P5) | ✅ | — |
 | Temp copies / clipboard history | Clipboard history (text, newest 50, QuickCopy section) (P4); image history excluded | ✅ text | — |
-| Surgical git sync (stale per-repo diff) | Per-skill check/deploy + repo-wide Check-all overview (P3); pull still via Deploy | 🟡 | — |
+| Surgical git sync (stale per-repo diff) | Per-skill check/deploy + repo-wide overview + Pull (packages & projects) (P3+P5) | ✅ | — |
 
 ## Packages & Updates
 
 | Feature (old) | Rust today | Status | Batch |
 |---|---|---|---|
 | Built-in catalog (7 git pkgs) | ✅ one-click installs (PR #53) | ✅ | — |
-| Install from URL / npx | Git URL only; npx unsupported | 🟡 | P3 |
+| Install from URL / npx | Git URL + `npx skills add <spec> --all` via ProcessPort (P5) | ✅ | — |
 | Package edit (rename/source), version pinning | Edit dialog + rename moves dest folder + per-package update check (P3B+P4) | ✅ | — |
-| Package update checks (fetch → newer?) | — | ❌ | P1 (`check_for_update` core exists, unwired) |
-| App release check + download/install | Real GitHub release check via sm-core app_update (P1+P2); download/install hand-off still placeholder | 🟡 check ✅ | — |
+| Package update checks (fetch → newer?) | Per-package Check (fetch + HEAD compare) (P3B/P5) | ✅ | — |
+| App release check + download/install | Check + checksum-verified download hand-off to Downloads (P1+P5) | ✅ | — |
 | Orphan-install recovery | ✅ adoption (PR #57) | ✅ | — |
 
 ## Snap to Project
@@ -67,7 +67,7 @@
 
 | Feature (old) | Rust today | Status | Batch |
 |---|---|---|---|
-| Global hotkeys | Settings guidance only (portal session deferred) | 🟡 | P3 |
+| Global hotkeys | ashpd GlobalShortcuts session (debounced binds, event drain → actions) where portal exists; GNOME custom-shortcut fallback elsewhere (P5) | ✅ | — |
 | File watcher (auto-rescan on change) | notify watcher, debounced, rebuilds on project add/remove (P3) | ✅ | — |
 | Single-instance activation (`--activate <action>`) | `--activate library/quickcopy/settings/updates/snap` wired sm-app→sm-ui (P2+integrator) | ✅ | — |
 | Clipboard (text/image, verified) | ✅ wl-copy dual-write | ✅ | — |
