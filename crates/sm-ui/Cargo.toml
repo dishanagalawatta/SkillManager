@@ -12,6 +12,8 @@ sm-core = { path = "../sm-core" }
 sm-store = { path = "../sm-store" }
 uuid = { workspace = true }
 dirs = { workspace = true }
+# PNG decoding for the embedded client logos (assets/clients/*.png).
+image = { version = "0.25", default-features = false, features = ["png"] }
 
 # --- Lane 04a toolkit pins: aligned trio, capped at the Ubuntu 24.04 floor ---
 # Floor (measured in testing/Dockerfile.ui, ubuntu:24.04):

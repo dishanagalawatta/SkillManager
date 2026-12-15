@@ -21,8 +21,58 @@ use sm_core::formats::ClientKind;
 
 use crate::commands_model::{CommandRow, CommandsSource};
 use crate::quick_copy_model::{
-    QuickCopySource, QuickProjectRow, QuickSkillRow, client_chip, copy_status_for, reference_for,
+    QuickCopySource, QuickProjectRow, QuickSkillRow, client_logo, copy_status_for, reference_for,
 };
+
+/// Decoded logo texture for a client, cached per client (embedded
+/// PNGs decode once per process). Runs on the main thread at pill
+/// construction (`MemoryTexture::new` asserts main-thread init).
+fn client_logo_texture(client: ClientKind) -> &'static gtk4::gdk::MemoryTexture {
+    use std::sync::OnceLock;
+    static TEX_CLAUDE: OnceLock<gtk4::gdk::MemoryTexture> = OnceLock::new();
+    static TEX_CODEX: OnceLock<gtk4::gdk::MemoryTexture> = OnceLock::new();
+    static TEX_CURSOR: OnceLock<gtk4::gdk::MemoryTexture> = OnceLock::new();
+    static TEX_OPENCODE: OnceLock<gtk4::gdk::MemoryTexture> = OnceLock::new();
+    static TEX_GEMINI: OnceLock<gtk4::gdk::MemoryTexture> = OnceLock::new();
+    static TEX_ANTIGRAVITY: OnceLock<gtk4::gdk::MemoryTexture> = OnceLock::new();
+
+    fn decode(bytes: &[u8]) -> gtk4::gdk::MemoryTexture {
+        let decoded = image::ImageReader::new(std::io::Cursor::new(bytes))
+            .with_guessed_format()
+            .expect("embedded client logo must decode (PNG magic checked in tests)")
+            .decode()
+            .expect("embedded client logo must decode");
+        let rgba = decoded.to_rgba8();
+        let (width, height) = rgba.dimensions();
+        gtk4::gdk::MemoryTexture::new(
+            width as i32,
+            height as i32,
+            gtk4::gdk::MemoryFormat::R8g8b8a8,
+            &gtk4::glib::Bytes::from(&rgba.as_raw()[..]),
+            rgba.width() as usize * 4,
+        )
+    }
+
+    let bytes = client_logo(client).bytes;
+    match client {
+        ClientKind::ClaudeCode => TEX_CLAUDE.get_or_init(|| decode(bytes)),
+        ClientKind::Codex => TEX_CODEX.get_or_init(|| decode(bytes)),
+        ClientKind::Cursor => TEX_CURSOR.get_or_init(|| decode(bytes)),
+        ClientKind::OpenCode => TEX_OPENCODE.get_or_init(|| decode(bytes)),
+        ClientKind::GeminiCli => TEX_GEMINI.get_or_init(|| decode(bytes)),
+        ClientKind::Antigravity => TEX_ANTIGRAVITY.get_or_init(|| decode(bytes)),
+    }
+}
+
+/// Logo image for a pill chip (18px, decorative — the pill's text
+/// label beside it carries the accessible name).
+fn client_logo_image(client: ClientKind) -> gtk4::Image {
+    let image = gtk4::Image::from_paintable(Some(client_logo_texture(client)));
+    image.set_pixel_size(18);
+    image.set_valign(gtk4::Align::Center);
+    image.set_accessible_role(gtk4::AccessibleRole::Presentation);
+    image
+}
 
 /// Transient feedback forwarded to the shell's toast overlay.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -606,14 +656,15 @@ impl SimpleComponent for QuickCopy {
         let mut pills: Vec<(ClientKind, gtk4::ToggleButton)> = Vec::new();
         for kind in ClientKind::ALL {
             let pill = gtk4::ToggleButton::new();
-            // Coloured initials chip + text label (no fake brand
-            // icons exist in Adwaita for these clients).
-            let (initials, chip_class) = client_chip(kind);
+            // Real brand logo in a chip box (dark backing only for
+            // the white-recoloured marks) + text label.
+            let logo = client_logo(kind);
             let chip = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
             chip.add_css_class("sm-chip");
-            chip.add_css_class(chip_class);
-            let chip_label = gtk4::Label::new(Some(initials));
-            chip.append(&chip_label);
+            if logo.dark_chip {
+                chip.add_css_class("sm-chip-dark");
+            }
+            chip.append(&client_logo_image(kind));
             let content = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
             content.append(&chip);
             let pill_text = gtk4::Label::new(Some(kind.label()));

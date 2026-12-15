@@ -89,11 +89,16 @@ recorded as `CARGO_DEB_VERSION` in `testing/Dockerfile.package`.
 | `packaging/linux/app.skillmanager.SkillManager.metainfo.xml` | `/usr/share/metainfo/app.skillmanager.SkillManager.metainfo.xml` |
 | `LICENSE` (repo root) | `/usr/share/doc/skill-manager/copyright` (via cargo-deb `license-file`) |
 
-Icon sizes: rendered from the vector source `assets/brand/logo.svg`
-with `rsvg-convert -w <s> -h <s>` at exact hicolor sizes (16, 24, 32,
-48, 64, 128, 256, 512) into `packaging/linux/icons/`. Do not install
-the 3551×3947 master PNG into a sized slot — shells downscale it
-directly and it shimmers/pixelates; per-size renditions stay crisp.
+Icon: full-bleed composed source `packaging/linux/icons/app-icon.svg`
+(indigo→violet gradient squircle + white S-arrows/sparkle glyph
+extracted from `assets/brand/logo.svg`). Regenerate the hicolor set
+(16–512) with `packaging/linux/render-icons.sh` (needs
+`librsvg2-bin`; works in a plain `ubuntu:24.04` container — see the
+script header). Do not install the 512px render into a small slot
+without rendering that size — shells downscale it directly and it
+shimmers; per-size renditions stay crisp. A legibility contact
+sheet (actual sizes on light/dark) lives at
+`packaging/linux/icons/contact-sheet.png`.
 
 App IDs: the GTK application id is `app.skillmanager.SkillManager`
 (`crates/sm-ui`). The `.desktop` filename, `Icon=`, `StartupWMClass=`,
