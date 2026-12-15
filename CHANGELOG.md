@@ -1,5 +1,36 @@
 # Changelog
 
+## [Unreleased]
+
+### Added — Rust rewrite (1.0.0)
+
+Complete clean-slate rewrite of SkillManager in Rust for Ubuntu 24.04+
+Wayland (ADR-0051, PR #50), replacing the Python/PySide6 implementation
+(git history holds the old tree; see `docs/FEATURE_PARITY.md` for the
+full audit trail):
+
+- Native GTK4/libadwaita GUI (top nav bar, adaptive library split,
+  themed light/dark), SQLite + FTS5 store with versioned migrations.
+- Library with filters/grouping/multi-select, inspector (metadata,
+  rendered Contents, references, annotations editor), QuickCopy with
+  per-client brand logos, commands with emoji icons, clipboard history.
+- Project + source indexing with a debounced file watcher; deploy and
+  repo-wide git-sync overview with pull.
+- Skill packages: built-in seven-package catalog, git + npx installs,
+  orphan adoption, edit/check/pull; app release check with
+  checksum-verified download hand-off.
+- Snap to Project: portal capture (full-frame or region), crop,
+  drag-redaction, colour inspector, save/copy/paste.
+- MCP stdio server (9 tools), global-hotkey portal session where
+  available, `--activate` CLI, rebindable shortcuts, appearance
+  (accent/font/density), diagnostics + report export, daily file logs.
+- Packaging: `.deb` (cargo-deb, GTK binary verified by ldd gate) and
+  AppImage built in the Ubuntu 24.04 container; headless Wayland
+  (sway) smoke harness for GUI verification.
+- Follow-up fixes (#52–#63): adaptive dark theming, per-size app icon,
+  sidebar→top-bar layout, adaptive library split, polish pass
+  (coloured icons, toasts, motion).
+
 ## [2.15.2] - 2026-12-07
 
 ### Fixed

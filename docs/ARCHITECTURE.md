@@ -106,6 +106,48 @@ OS keyring (Secret Service), never in the DB.
 | Clipboard | `wl-copy` owner process + `wl-paste` verify | — (typed error) |
 | Notifications | `org.freedesktop.Notifications` via zbus blocking | silent no-op error |
 
+## Shell layout
+
+The window is a header bar (brand block + radio-grouped nav pills:
+Library / QuickCopy / Settings / Updates) over a view stack, with an
+`AdwToastOverlay` for confirmations. The Library page is itself an
+`AdwNavigationSplitView`: the skill list keeps a 340px minimum width
+at any window size, and the inspector pushes in as a separate page
+(with Back) when collapsed.
+
+```mermaid
+flowchart LR
+    subgraph window[AdwApplicationWindow]
+        HB[HeaderBar: brand + nav pills]
+        subgraph stack[AdwViewStack]
+            LIB[Library split: list | inspector]
+            QC[QuickCopy]
+            SET[Settings]
+            UPD[Updates]
+        end
+        HB --> stack
+    end
+```
+
+## File watching
+
+`sm_core::watcher` (notify/inotify) watches project and source roots
+on a background thread. Events are debounced (600ms quiet → one
+notice); `Access` events are ignored so the app's own file reads
+(inspector previews) never self-trigger rescans. The shell polls
+the notice channel every second, refreshes the Library, and toasts.
+
+## Global hotkeys
+
+Where `org.freedesktop.portal.GlobalShortcuts` exists (GNOME 49+),
+`sm_platform::AshpdHotkeyPort` runs a portal session on a background
+thread: registers are batched (300ms debounce, one wholesale
+`BindShortcuts`), activations queue into `drain_events()` for the
+shell poll loop (snap / library / quickcopy actions). Where the
+backend is absent (e.g. Ubuntu 24.04), the port reports unavailable
+and Settings shows the GNOME custom-shortcut fallback
+(`skill-manager --activate <action>`).
+
 ## Build & packaging
 
 - `bash testing/build-ui.sh` — sm-ui fmt/test/clippy in the 24.04 container.

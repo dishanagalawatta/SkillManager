@@ -29,6 +29,7 @@ Core never imports GTK/SQLite/subprocess crates — ports only.
 | Format | `cargo fmt --all` (must pass `--check`) |
 | UI gate (container) | `bash testing/build-ui.sh` |
 | Package (.deb/AppImage) | `bash testing/build-package.sh` |
+| Wayland smoke (sway, in-container) | `bash testing/wayland-smoke.sh` |
 | Run (container GUI) | build in container, run binary under Xvfb (see `testing/`) |
 | Doctor | `cargo run -p skill-manager -- doctor` |
 | MCP smoke | `printf '…' \| cargo run -p skill-manager -- --mcp` |

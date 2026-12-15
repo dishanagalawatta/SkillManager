@@ -3,6 +3,8 @@
 > Audited 2026-12-15 against the pre-rewrite tree (`ef1d7ed`).
 > Status: ✅ present · 🟡 partial · ❌ missing · ⏭️ intentionally dropped
 > Batches: **P1** core/MCP · **P2** UI parity · **P3** follow-up (watcher, snap redaction, multi-select)
+>
+> **Status 2026-12-16: complete.** P1–P5 all shipped (PRs #58–#61, plus #62/#63 layout follow-ups). Every row below is ✅ present or ⏭️ intentionally dropped; the only remaining partials are documented platform limits (portal-dependent region capture, AppImage self-replace hand-off).
 
 ## Library & Inspector
 
