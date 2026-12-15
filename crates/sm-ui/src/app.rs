@@ -644,7 +644,13 @@ impl SimpleComponent for App {
             Some(watcher_init) => {
                 let roots = if watcher_init.roots.is_empty() {
                     let projects = window_source.borrow().projects();
-                    watcher_roots_from_paths(projects.iter().map(|p| p.path.as_str()))
+                    let source_paths = window_source.borrow().sources();
+                    watcher_roots_from_paths(
+                        projects
+                            .iter()
+                            .map(|p| p.path.as_str())
+                            .chain(source_paths.iter().map(|s| s.as_str())),
+                    )
                 } else {
                     watcher_init.roots.clone()
                 };

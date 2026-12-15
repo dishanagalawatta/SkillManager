@@ -192,6 +192,10 @@ pub struct FakePackagesSource {
     next_id: usize,
     /// Scripted per-package check results (demo/tests).
     check_results: std::collections::BTreeMap<String, Result<String, String>>,
+    /// Package id -> on-disk folder name (sanitized display name at
+    /// install; mirrors the Store impl's dest derivation so rename
+    /// collisions can be tested without a filesystem).
+    folders: std::collections::BTreeMap<String, String>,
 }
 
 impl FakePackagesSource {
@@ -202,6 +206,11 @@ impl FakePackagesSource {
     /// Script the `check_update` result for one package id.
     pub fn set_check_result(&mut self, id: &str, result: Result<String, String>) {
         self.check_results.insert(id.to_string(), result);
+    }
+
+    /// The on-disk folder name tracked for a package, if installed.
+    pub fn folder_of(&self, id: &str) -> Option<&str> {
+        self.folders.get(id).map(|s| s.as_str())
     }
 }
 
@@ -228,8 +237,12 @@ impl PackagesSource for FakePackagesSource {
             return Err(format!("{display_name} is already installed."));
         }
         self.next_id += 1;
+        let id = format!("demo-package-{}", self.next_id);
+        let folder = sm_core::packages::sanitize_package_name(&display_name)
+            .unwrap_or_else(|_| display_name.clone());
+        self.folders.insert(id.clone(), folder);
         self.packages.push(PackageRow {
-            id: format!("demo-package-{}", self.next_id),
+            id,
             name: display_name,
             version: Some("0.0.0-demo".to_string()),
             skill_count: 1,
@@ -241,7 +254,8 @@ impl PackagesSource for FakePackagesSource {
     fn remove(&mut self, id: &str) -> Result<(), String> {
         match self.packages.iter().position(|p| p.id == id) {
             Some(index) => {
-                self.packages.remove(index);
+                let removed = self.packages.remove(index);
+                self.folders.remove(&removed.id);
                 Ok(())
             }
             None => Err(format!("package not found: {id}")),
@@ -250,9 +264,23 @@ impl PackagesSource for FakePackagesSource {
 
     fn update_package(&mut self, id: &str, name: &str, url: &str) -> Result<(), String> {
         let (name, url) = validate_package_edit(name, url)?;
-        let Some(package) = self.packages.iter_mut().find(|p| p.id == id) else {
+        if !self.packages.iter().any(|p| p.id == id) {
             return Err(format!("package not found: {id}"));
-        };
+        }
+        // Folder-collision guard mirrors the Store impl's rename:
+        // renaming onto another package's folder is refused and the
+        // row keeps its old name.
+        let new_folder = sm_core::packages::sanitize_package_name(&name)
+            .map_err(|e| short_error(&e.to_string()))?;
+        let collides = self
+            .folders
+            .iter()
+            .any(|(other_id, folder)| other_id != id && *folder == new_folder);
+        if collides {
+            return Err(format!("{new_folder} folder already exists"));
+        }
+        self.folders.insert(id.to_string(), new_folder);
+        let package = self.packages.iter_mut().find(|p| p.id == id).unwrap();
         package.name = name;
         package.source_url = url;
         Ok(())
@@ -1049,6 +1077,23 @@ mod tests {
             "Renamed",
             "failed edits keep values"
         );
+        // Folder tracking follows the rename (sanitized display name).
+        assert_eq!(source.folder_of(&id), Some("Renamed"));
+
+        // Renaming onto another package's folder is refused.
+        source
+            .install("https://example.invalid/other.git", Some("Other Pkg"))
+            .unwrap();
+        let collision = source
+            .update_package(&id, "Other Pkg", "https://x")
+            .unwrap_err();
+        assert!(collision.contains("folder already exists"), "{collision}");
+        assert_eq!(
+            source.packages()[0].name,
+            "Renamed",
+            "collision keeps old name"
+        );
+        assert_eq!(source.folder_of(&id), Some("Renamed"));
 
         assert_eq!(source.check_update(&id).unwrap(), "Up to date (0.0.0-demo)");
         source.set_check_result(&id, Ok("Update available: a → b".to_string()));

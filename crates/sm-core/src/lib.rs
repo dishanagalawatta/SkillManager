@@ -44,7 +44,10 @@ pub use quick_copy::{
     skill_base_relative,
 };
 pub use references::referenced_skill_names;
-pub use refresh::{RefreshError, RefreshReport, refresh_all_projects, refresh_project_skills};
+pub use refresh::{
+    RefreshError, RefreshReport, refresh_all_projects, refresh_project_skills,
+    refresh_source_skills,
+};
 pub use search::{SearchDocument, SearchHit, search_documents, search_skills};
 pub use tasks::{TaskError, new_task, normalize_sorts, toggle_done};
 pub use watcher::{ProjectWatcher, RefreshNotice, WatchError, start_watching};

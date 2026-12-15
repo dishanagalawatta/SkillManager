@@ -94,6 +94,14 @@ pub enum SettingsMsg {
     ExportReportClicked,
     /// Save dialog confirmed: (path, report text captured at click).
     ReportSaveRequested(PathBuf, String),
+    /// "Add source…" clicked (folder picker).
+    OpenSourcePicker,
+    /// Source folder picked (path).
+    SourceFolderPicked(PathBuf),
+    /// One source row's Rescan clicked (path).
+    RescanSource(String),
+    /// One source row's Remove clicked (path).
+    RemoveSource(String),
 }
 
 /// Convert a captured key event to a GTK trigger string
@@ -203,6 +211,7 @@ pub struct Settings {
     accent_dropdown: gtk4::DropDown,
     font_entry: gtk4::Entry,
     shortcuts_list: gtk4::ListBox,
+    sources_list: gtk4::ListBox,
     /// Armed rebind action (shared with the key-capture controller).
     capture_armed: Rc<RefCell<Option<String>>>,
     // Diagnostics group row values (computed at init).
@@ -216,12 +225,18 @@ pub struct Settings {
 }
 
 impl Settings {
-    /// Current project root paths (watcher rebuild payload).
+    /// Current watch roots: project paths + skill-source paths
+    /// (watcher rebuild payload).
     fn project_paths(&self) -> Vec<PathBuf> {
         self.projects
             .iter()
             .map(|p| PathBuf::from(&p.path))
+            .chain(self.source.sources().into_iter().map(PathBuf::from))
             .collect()
+    }
+
+    fn refresh_sources(&mut self, sender: &relm4::Sender<SettingsMsg>) {
+        fill_sources(&self.sources_list, &self.source.sources(), sender);
     }
 
     fn emit_projects_changed(&self, sender: &ComponentSender<Self>) {
@@ -519,6 +534,72 @@ fn fill_projects(
     }
 }
 
+/// One skill-source row: ellipsised path, trailing Rescan/Remove.
+fn source_row_widget(path: &str, sender: &relm4::Sender<SettingsMsg>) -> gtk4::ListBoxRow {
+    let content = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    content.set_margin_start(12);
+    content.set_margin_end(12);
+    content.set_margin_top(6);
+    content.set_margin_bottom(6);
+
+    let path_label = gtk4::Label::new(Some(path));
+    path_label.set_xalign(0.0);
+    path_label.set_hexpand(true);
+    path_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    path_label.add_css_class("sm-skill-detail");
+    content.append(&path_label);
+
+    let rescan_button = gtk4::Button::new();
+    rescan_button.set_label("Rescan");
+    rescan_button.set_valign(gtk4::Align::Center);
+    let rescan_accessible = format!("Rescan source {path}");
+    rescan_button.set_tooltip_text(Some(&rescan_accessible));
+    rescan_button.update_property(&[gtk4::accessible::Property::Label(&rescan_accessible)]);
+    let rescan_path = path.to_string();
+    let rescan_sender = sender.clone();
+    rescan_button.connect_clicked(move |_| {
+        rescan_sender.emit(SettingsMsg::RescanSource(rescan_path.clone()));
+    });
+    content.append(&rescan_button);
+
+    let remove_button = gtk4::Button::new();
+    remove_button.set_label("Remove");
+    remove_button.set_valign(gtk4::Align::Center);
+    let remove_accessible = format!("Remove source {path}");
+    remove_button.set_tooltip_text(Some(&remove_accessible));
+    remove_button.update_property(&[gtk4::accessible::Property::Label(&remove_accessible)]);
+    let remove_path = path.to_string();
+    let remove_sender = sender.clone();
+    remove_button.connect_clicked(move |_| {
+        remove_sender.emit(SettingsMsg::RemoveSource(remove_path.clone()));
+    });
+    content.append(&remove_button);
+
+    let row = gtk4::ListBoxRow::new();
+    row.set_child(Some(&content));
+    row.set_focusable(true);
+    row
+}
+
+fn fill_sources(list: &gtk4::ListBox, sources: &[String], sender: &relm4::Sender<SettingsMsg>) {
+    clear_list(list);
+    if sources.is_empty() {
+        let label = gtk4::Label::new(Some("No skill sources yet."));
+        label.set_xalign(0.0);
+        label.set_margin_start(12);
+        label.set_margin_top(6);
+        label.set_margin_bottom(6);
+        label.add_css_class("sm-page-subtitle");
+        let row = gtk4::ListBoxRow::new();
+        row.set_child(Some(&label));
+        list.append(&row);
+        return;
+    }
+    for path in sources {
+        list.append(&source_row_widget(path, sender));
+    }
+}
+
 /// One task row: check button (accessible name = task title) + title
 /// label (strikethrough class when done).
 fn task_row_widget(task: &TaskRow, sender: &relm4::Sender<SettingsMsg>) -> gtk4::ListBoxRow {
@@ -709,6 +790,37 @@ impl SimpleComponent for Settings {
                                 set_tooltip_text: Some("Choose a project folder to add"),
                                 connect_clicked[sender] => move |_| {
                                     sender.input(SettingsMsg::OpenFolderPicker);
+                                },
+                            },
+                        },
+                    },
+
+                    // --- Skill sources ---
+                    adw::PreferencesGroup {
+                        set_title: "Skill sources",
+                        add = &gtk::Box {
+                            set_orientation: gtk::Orientation::Vertical,
+                            set_spacing: 8,
+
+                            gtk::Label {
+                                set_label: "Folders scanned for skills without a project. Their skills appear in the Library with no project attached.",
+                                set_xalign: 0.0,
+                                set_wrap: true,
+                                add_css_class: "caption",
+                                add_css_class: "sm-page-subtitle",
+                            },
+                            gtk::Box {
+                                set_orientation: gtk::Orientation::Vertical,
+                                set_spacing: 4,
+                                #[local_ref]
+                                sources_box -> gtk::ListBox {}
+                            },
+                            gtk::Button {
+                                set_label: "Add source…",
+                                set_halign: gtk::Align::Start,
+                                set_tooltip_text: Some("Choose a folder to scan for skills"),
+                                connect_clicked[sender] => move |_| {
+                                    sender.input(SettingsMsg::OpenSourcePicker);
                                 },
                             },
                         },
@@ -1038,6 +1150,15 @@ impl SimpleComponent for Settings {
         projects_box_widget.set_selection_mode(gtk4::SelectionMode::None);
         fill_projects(&projects_box_widget, &projects, sender.input_sender());
 
+        // Skill-sources list (imperative rows; see `fill_sources`).
+        let sources_box_widget = gtk4::ListBox::new();
+        sources_box_widget.set_selection_mode(gtk4::SelectionMode::None);
+        fill_sources(
+            &sources_box_widget,
+            &init.source.sources(),
+            sender.input_sender(),
+        );
+
         // Tasks list.
         let tasks_box_widget = gtk4::ListBox::new();
         tasks_box_widget.set_selection_mode(gtk4::SelectionMode::None);
@@ -1238,6 +1359,7 @@ impl SimpleComponent for Settings {
             selected_tasks_project: 0,
             tasks_rows,
             projects_list: projects_box_widget.clone(),
+            sources_list: sources_box_widget.clone(),
             tasks_list: tasks_box_widget.clone(),
             tasks_dropdown: tasks_dropdown_widget.clone(),
             task_entry: task_entry_widget.clone(),
@@ -1269,6 +1391,7 @@ impl SimpleComponent for Settings {
         };
 
         let projects_box = &projects_box_widget;
+        let sources_box = &sources_box_widget;
         let tasks_box = &tasks_box_widget;
         let tasks_dropdown = &tasks_dropdown_widget;
         let task_entry = &task_entry_widget;
@@ -1405,6 +1528,60 @@ impl SimpleComponent for Settings {
             }
             SettingsMsg::FolderPickFailed(error) => {
                 self.status = error;
+            }
+            SettingsMsg::OpenSourcePicker => {
+                let parent = self
+                    .task_entry
+                    .root()
+                    .and_then(|root| root.downcast::<gtk4::Window>().ok());
+                let dialog = gtk4::FileDialog::new();
+                dialog.set_title("Choose skill source folder");
+                let cancellable = gtk4::gio::Cancellable::new();
+                let picker_sender = sender.input_sender().clone();
+                dialog.select_folder(
+                    parent.as_ref(),
+                    Some(&cancellable),
+                    move |result| match result {
+                        Ok(file) => match file.path() {
+                            Some(path) => {
+                                picker_sender.emit(SettingsMsg::SourceFolderPicked(path));
+                            }
+                            None => picker_sender.emit(SettingsMsg::FolderPickFailed(
+                                "selected item is not a folder".to_string(),
+                            )),
+                        },
+                        Err(error) if is_dismissed(&error) => {}
+                        Err(error) => picker_sender.emit(SettingsMsg::FolderPickFailed(format!(
+                            "Could not open folder chooser: {error}"
+                        ))),
+                    },
+                );
+            }
+            SettingsMsg::SourceFolderPicked(path) => {
+                let path_str = path.to_string_lossy().into_owned();
+                self.status = match self.source.add_source(&path_str) {
+                    Ok(indexed) => format!("Source added: {path_str} (indexed {indexed} skills)."),
+                    Err(error) => error,
+                };
+                self.refresh_sources(sender.input_sender());
+                self.emit_projects_changed(&sender);
+                let _ = sender.output(SettingsOutput::Toast(self.status.clone()));
+            }
+            SettingsMsg::RescanSource(path) => {
+                self.status = match self.source.rescan_source(&path) {
+                    Ok(indexed) => format!("Indexed {indexed} skills from {path}."),
+                    Err(error) => error,
+                };
+                let _ = sender.output(SettingsOutput::Toast(self.status.clone()));
+            }
+            SettingsMsg::RemoveSource(path) => {
+                self.status = match self.source.remove_source(&path) {
+                    Ok(()) => format!("Removed source {path}."),
+                    Err(error) => error,
+                };
+                self.refresh_sources(sender.input_sender());
+                self.emit_projects_changed(&sender);
+                let _ = sender.output(SettingsOutput::Toast(self.status.clone()));
             }
             SettingsMsg::CopySnapCommand => {
                 self.status = match self.clipboard.set_text(SNAP_COMMAND) {

@@ -74,6 +74,10 @@ pub enum LibraryMsg {
     BatchClear,
     /// Inspector "Reveal in Files" clicked.
     RevealInFiles,
+    /// Inspector "Add" annotation clicked (reads the entry).
+    AddAnnotationClicked,
+    /// One annotation row's Remove clicked (display index).
+    RemoveAnnotation(usize),
     /// Inspector Star toggle flipped to the carried value.
     StarToggled(bool),
     /// Inspector Archive toggle flipped to the carried value.
@@ -220,6 +224,24 @@ pub fn snapshot_for(row: Option<&LibraryRow>) -> InspectorSnapshot {
 /// lives in QuickCopy (lane 04c). Pure apart from the injected
 /// clipboard — unit-testable with `FakeClipboard`, never touches the
 /// real clipboard in tests.
+/// Like [`copy_reference_status`], but records successful copies in
+/// the source's clipboard history (text copies only — snap image
+/// copies are never recorded). Pure apart from the injected ports.
+pub fn copy_reference_with_history(
+    row: &LibraryRow,
+    clipboard: &dyn ClipboardPort,
+    source: &dyn LibrarySource,
+) -> String {
+    let reference = format_reference(&row.name, &row.path, ClientKind::ClaudeCode);
+    match clipboard.set_text(&reference) {
+        Ok(()) => {
+            source.record_history(&reference);
+            format!("Copied: {reference}")
+        }
+        Err(error) => format!("Copy failed: {error}"),
+    }
+}
+
 pub fn copy_reference_status(row: &LibraryRow, clipboard: &dyn ClipboardPort) -> String {
     let reference = format_reference(&row.name, &row.path, ClientKind::ClaudeCode);
     match clipboard.set_text(&reference) {
@@ -324,6 +346,22 @@ struct SnapEditState {
     drag: Option<(f64, f64, f64, f64)>,
     drag_start_frac: Option<(f64, f64)>,
     drag_start_widget: Option<(f64, f64)>,
+    /// Decoded current buffer (kept in step on capture/crop/redact)
+    /// for pixel picking.
+    rgba: Option<image::RgbaImage>,
+    /// Colour picked from the preview, if any.
+    picked: Option<(u8, u8, u8)>,
+    /// Runtime CSS provider driving the swatch background (replaced
+    /// per pick; removed on reset).
+    swatch_provider: Option<gtk4::CssProvider>,
+}
+
+/// Decode PNG bytes to RGBA for pixel picking (None on failure —
+/// picking then quietly does nothing). Pure.
+fn decode_rgba(bytes: &[u8]) -> Option<image::RgbaImage> {
+    image::load_from_memory(bytes)
+        .ok()
+        .map(|img| img.to_rgba8())
 }
 
 /// Pure selection restoration for a rebuilt display list: keep the
@@ -473,6 +511,13 @@ pub struct Library {
     inspector_markup: String,
     /// Inspector References line (empty hides the section).
     inspector_references: String,
+    /// Display texts of the selected skill's annotations.
+    inspector_annotations: Vec<String>,
+    /// Inspector annotations list + entry (imperative, refilled by
+    /// `sync_inspector`); sender kept for the refill.
+    annotations_list: gtk4::ListBox,
+    annotation_entry: gtk4::Entry,
+    input_sender: relm4::Sender<LibraryMsg>,
     copy_status: String,
     /// Icon+label toggles built imperatively (bindings have no
     /// always-show-image on ToggleButton); synced in `sync_inspector`.
@@ -602,6 +647,13 @@ impl Library {
             None => Vec::new(),
         };
         self.inspector_references = references_text(&references);
+        // Annotations: same single-source recompute + list refill.
+        self.inspector_annotations = match &self.selected_id {
+            Some(id) => self.source.annotations_for(id),
+            None => Vec::new(),
+        };
+        let annotations = self.inspector_annotations.clone();
+        fill_annotations(&self.annotations_list, &annotations, &self.input_sender);
     }
 
     fn refresh_rows(&mut self) {
@@ -777,7 +829,184 @@ impl Library {
             drag: None,
             drag_start_frac: None,
             drag_start_widget: None,
+            rgba: None,
+            picked: None,
+            swatch_provider: None,
         }));
+
+        // Status line (created early: shared by the capture / crop /
+        // redact / inspector closures below).
+        let status = gtk4::Label::new(None);
+        status.set_xalign(0.0);
+        status.set_wrap(true);
+        status.set_selectable(true);
+        status.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        status.set_visible(false);
+        content.append(&status);
+
+        // --- Image inspector widgets + shared closures ---
+        // The swatch background is set per pick through a runtime
+        // CssProvider with an rgb() string built here — a runtime
+        // inline-style mechanism, distinct from theme.rs's static
+        // stylesheet (whose no-hex invariant covers `css()` only).
+        let swatch = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+        swatch.add_css_class("sm-picked-swatch");
+        swatch.set_size_request(28, 28);
+        swatch.set_valign(gtk4::Align::Center);
+        swatch.set_tooltip_text(Some("Picked colour"));
+        let picked_label = gtk4::Label::new(Some("No colour picked"));
+        picked_label.set_xalign(0.0);
+        picked_label.set_hexpand(true);
+        picked_label.add_css_class("caption");
+        picked_label.add_css_class("sm-page-subtitle");
+        let isolate_button = gtk4::ToggleButton::new();
+        isolate_button.set_label("Isolate colour");
+        isolate_button.set_sensitive(false);
+        isolate_button.set_tooltip_text(Some(
+            "Preview only: keep colours near the picked one, grey out the rest",
+        ));
+
+        let refresh_isolate_preview: Rc<dyn Fn()> = {
+            let state = Rc::clone(&edit_state);
+            let picture = picture.clone();
+            let status = status.clone();
+            let isolate_button = isolate_button.clone();
+            Rc::new(move || {
+                let (bytes, picked) = {
+                    let s = state.borrow();
+                    (s.bytes.clone(), s.picked)
+                };
+                let Some(bytes) = bytes else {
+                    return;
+                };
+                if !isolate_button.is_active() {
+                    if let Err(error) = refresh_picture(&picture, &bytes) {
+                        set_status(&status, &error);
+                    }
+                    return;
+                }
+                let Some(target) = picked else {
+                    return;
+                };
+                match crate::library_model::isolate_color(&bytes, target, 48) {
+                    Ok(preview) => {
+                        if let Err(error) = refresh_picture(&picture, &preview) {
+                            set_status(&status, &error);
+                        }
+                    }
+                    Err(error) => set_status(&status, &error),
+                }
+            })
+        };
+
+        let preview_only_label =
+            gtk4::Label::new(Some("Preview only — Save uses the un-isolated image."));
+        preview_only_label.set_xalign(0.0);
+        preview_only_label.set_visible(false);
+        preview_only_label.add_css_class("caption");
+        preview_only_label.add_css_class("sm-page-subtitle");
+
+        {
+            let state = Rc::clone(&edit_state);
+            let status = status.clone();
+            let isolate_button = isolate_button.clone();
+            let caption = preview_only_label.clone();
+            let refresh_isolate_preview = Rc::clone(&refresh_isolate_preview);
+            isolate_button.connect_toggled(move |btn| {
+                if btn.is_active() && state.borrow().picked.is_none() {
+                    set_status(&status, "Pick a colour on the preview first.");
+                    btn.set_active(false);
+                    return;
+                }
+                caption.set_visible(btn.is_active());
+                refresh_isolate_preview();
+            });
+        }
+
+        let reset_inspector: Rc<dyn Fn()> = {
+            let state = Rc::clone(&edit_state);
+            let picked_label = picked_label.clone();
+            let isolate_button = isolate_button.clone();
+            Rc::new(move || {
+                {
+                    let mut s = state.borrow_mut();
+                    s.picked = None;
+                    if let Some(provider) = s.swatch_provider.take()
+                        && let Some(display) = gtk4::gdk::Display::default()
+                    {
+                        gtk4::style_context_remove_provider_for_display(&display, &provider);
+                    }
+                }
+                picked_label.set_text("No colour picked");
+                // Fires the toggled handler (inactive branch hides
+                // the caption and refreshes the true buffer).
+                isolate_button.set_active(false);
+            })
+        };
+
+        let apply_pick: Rc<dyn Fn((f64, f64))> = {
+            let state = Rc::clone(&edit_state);
+            let picked_label = picked_label.clone();
+            let isolate_button = isolate_button.clone();
+            let refresh_isolate_preview = Rc::clone(&refresh_isolate_preview);
+            Rc::new(move |frac: (f64, f64)| {
+                let (img_w, img_h) = {
+                    let s = state.borrow();
+                    (s.width, s.height)
+                };
+                if img_w <= 0 || img_h <= 0 {
+                    return;
+                }
+                let (px, py, _, _) = crate::library_model::fraction_rect_to_px(
+                    (frac.0, frac.1, 0.0, 0.0),
+                    img_w,
+                    img_h,
+                );
+                let x = px.clamp(0, img_w - 1) as u32;
+                let y = py.clamp(0, img_h - 1) as u32;
+                let colour = {
+                    let s = state.borrow();
+                    s.rgba
+                        .as_ref()
+                        .and_then(|img| img.get_pixel_checked(x, y).map(|p| p.0))
+                };
+                let Some([r, g, b, _alpha]) = colour else {
+                    return;
+                };
+                {
+                    let mut s = state.borrow_mut();
+                    s.picked = Some((r, g, b));
+                    if let Some(old) = s.swatch_provider.take()
+                        && let Some(display) = gtk4::gdk::Display::default()
+                    {
+                        gtk4::style_context_remove_provider_for_display(&display, &old);
+                    }
+                    let provider = gtk4::CssProvider::new();
+                    provider.load_from_string(&format!(
+                        ".sm-picked-swatch {{ background-color: rgb({r}, {g}, {b}); }}"
+                    ));
+                    if let Some(display) = gtk4::gdk::Display::default() {
+                        gtk4::style_context_add_provider_for_display(
+                            &display,
+                            &provider,
+                            gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+                        );
+                    }
+                    s.swatch_provider = Some(provider);
+                }
+                picked_label.set_text(&format!("#{r:02X}{g:02X}{b:02X} · RGB({r}, {g}, {b})"));
+                if isolate_button.is_active() {
+                    refresh_isolate_preview();
+                }
+            })
+        };
+
+        let inspector_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        inspector_row.append(&swatch);
+        inspector_row.append(&picked_label);
+        inspector_row.append(&isolate_button);
+        content.append(&inspector_row);
+        content.append(&preview_only_label);
 
         // Redaction drawing layer over the picture.
         let draw_area = gtk4::DrawingArea::new();
@@ -821,6 +1050,9 @@ impl Library {
                         let s = state.borrow();
                         (s.width, s.height)
                     };
+                    if img_w <= 0 || img_h <= 0 {
+                        return; // nothing captured yet — no marks/picks
+                    }
                     let frac = widget_point_to_fraction(
                         start_x,
                         start_y,
@@ -862,17 +1094,33 @@ impl Library {
             {
                 let state = Rc::clone(&state);
                 let area = area_for_gesture;
+                let apply_pick = Rc::clone(&apply_pick);
                 gesture.connect_drag_end(move |_gesture, _offset_x, _offset_y| {
-                    let mut s = state.borrow_mut();
-                    if let Some(rect) = s.drag.take()
-                        && rect.2 > 0.004
-                        && rect.3 > 0.004
-                    {
-                        s.rects.push(rect);
+                    let (pushed, pick_at) = {
+                        let mut s = state.borrow_mut();
+                        let start = s.drag_start_frac;
+                        let small_drag = s
+                            .drag
+                            .is_some_and(|rect| rect.2 <= 0.004 || rect.3 <= 0.004);
+                        let mut pushed = false;
+                        if let Some(rect) = s.drag.take()
+                            && rect.2 > 0.004
+                            && rect.3 > 0.004
+                        {
+                            s.rects.push(rect);
+                            pushed = true;
+                        }
+                        s.drag_start_frac = None;
+                        s.drag_start_widget = None;
+                        // A press+release without a real drag is a click:
+                        // pick the colour under the start point.
+                        let pick_at = if !pushed && small_drag { start } else { None };
+                        (pushed, pick_at)
+                    };
+                    let _ = pushed;
+                    if let Some(frac) = pick_at {
+                        apply_pick(frac);
                     }
-                    s.drag_start_frac = None;
-                    s.drag_start_widget = None;
-                    drop(s);
                     area.queue_draw();
                 });
             }
@@ -933,14 +1181,6 @@ impl Library {
         redact_row.append(&clear_marks_button);
         content.append(&redact_row);
 
-        let status = gtk4::Label::new(None);
-        status.set_xalign(0.0);
-        status.set_wrap(true);
-        status.set_selectable(true);
-        status.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-        status.set_visible(false);
-        content.append(&status);
-
         let save_button = gtk4::Button::new();
         save_button.set_label("Save & copy image");
         save_button.set_sensitive(false);
@@ -957,63 +1197,89 @@ impl Library {
         let capture_button = gtk4::Button::new();
         capture_button.set_label("Capture screen");
         capture_button.set_tooltip_text(Some("Capture the full screen as a PNG"));
+        let region_button = gtk4::Button::new();
+        region_button.set_label("Capture region…");
+        region_button.set_tooltip_text(Some("Capture a selected region of the screen"));
         {
-            let snap = Arc::clone(&self.snap);
-            let picture = picture.clone();
-            let placeholder = placeholder.clone();
-            let overlay = overlay.clone();
-            let status = status.clone();
-            let save_button = save_button.clone();
-            let crop_button = crop_button.clone();
-            let redact_button = redact_button.clone();
-            let clear_marks_button = clear_marks_button.clone();
-            let crop_x = crop_x.clone();
-            let crop_y = crop_y.clone();
-            let crop_w = crop_w.clone();
-            let crop_h = crop_h.clone();
-            let state = Rc::clone(&edit_state);
-            let output_sender = output_sender.clone();
-            capture_button.connect_clicked(move |_| match snap.capture_png() {
-                Ok(bytes) => {
-                    match gtk4::gdk::Texture::from_bytes(&gtk4::glib::Bytes::from(&bytes[..])) {
-                        Ok(texture) => {
-                            let (tw, th) = (texture.width(), texture.height());
-                            picture.set_paintable(Some(&texture));
-                            picture.set_visible(true);
-                            overlay.set_visible(true);
-                            placeholder.set_visible(false);
-                            save_button.set_sensitive(true);
-                            crop_button.set_sensitive(true);
-                            redact_button.set_sensitive(true);
-                            clear_marks_button.set_sensitive(true);
-                            crop_x.set_value(0.0);
-                            crop_y.set_value(0.0);
-                            crop_w.set_value(tw as f64);
-                            crop_h.set_value(th as f64);
-                            {
-                                let mut s = state.borrow_mut();
-                                s.bytes = Some(bytes);
-                                s.width = tw;
-                                s.height = th;
-                                s.rects.clear();
-                                s.drag = None;
-                                s.drag_start_frac = None;
-                                s.drag_start_widget = None;
+            // Shared post-capture pipeline for full-screen and region
+            // captures: preview + crop/redact/inspector enablement.
+            let apply_result: Rc<dyn Fn(Result<Vec<u8>, String>)> = {
+                let picture = picture.clone();
+                let placeholder = placeholder.clone();
+                let overlay = overlay.clone();
+                let status = status.clone();
+                let save_button = save_button.clone();
+                let crop_button = crop_button.clone();
+                let redact_button = redact_button.clone();
+                let clear_marks_button = clear_marks_button.clone();
+                let isolate_button = isolate_button.clone();
+                let crop_x = crop_x.clone();
+                let crop_y = crop_y.clone();
+                let crop_w = crop_w.clone();
+                let crop_h = crop_h.clone();
+                let draw_area = draw_area.clone();
+                let state = Rc::clone(&edit_state);
+                let reset_inspector = Rc::clone(&reset_inspector);
+                let output_sender = output_sender.clone();
+                Rc::new(move |result: Result<Vec<u8>, String>| match result {
+                    Ok(bytes) => {
+                        match gtk4::gdk::Texture::from_bytes(&gtk4::glib::Bytes::from(&bytes[..])) {
+                            Ok(texture) => {
+                                let (tw, th) = (texture.width(), texture.height());
+                                picture.set_paintable(Some(&texture));
+                                picture.set_visible(true);
+                                overlay.set_visible(true);
+                                placeholder.set_visible(false);
+                                save_button.set_sensitive(true);
+                                crop_button.set_sensitive(true);
+                                redact_button.set_sensitive(true);
+                                clear_marks_button.set_sensitive(true);
+                                isolate_button.set_sensitive(true);
+                                crop_x.set_value(0.0);
+                                crop_y.set_value(0.0);
+                                crop_w.set_value(tw as f64);
+                                crop_h.set_value(th as f64);
+                                {
+                                    let mut s = state.borrow_mut();
+                                    s.rgba = decode_rgba(&bytes);
+                                    s.bytes = Some(bytes);
+                                    s.width = tw;
+                                    s.height = th;
+                                    s.rects.clear();
+                                    s.drag = None;
+                                    s.drag_start_frac = None;
+                                    s.drag_start_widget = None;
+                                }
+                                reset_inspector();
+                                draw_area.queue_draw();
+                                set_status(&status, "Capture ready.");
                             }
-                            set_status(&status, "Capture ready.");
-                        }
-                        Err(error) => {
-                            let text = format!("Could not display capture: {error}");
-                            set_status(&status, &text);
-                            output_sender.emit(LibraryOutput::Toast(text));
+                            Err(error) => {
+                                let text = format!("Could not display capture: {error}");
+                                set_status(&status, &text);
+                                output_sender.emit(LibraryOutput::Toast(text));
+                            }
                         }
                     }
-                }
-                Err(error) => {
-                    set_status(&status, &error);
-                    output_sender.emit(LibraryOutput::Toast(error));
-                }
-            });
+                    Err(error) => {
+                        set_status(&status, &error);
+                        output_sender.emit(LibraryOutput::Toast(error));
+                    }
+                })
+            };
+            {
+                let snap = Arc::clone(&self.snap);
+                let apply_result = Rc::clone(&apply_result);
+                capture_button.connect_clicked(move |_| {
+                    apply_result(snap.capture_png());
+                });
+            }
+            {
+                let snap = Arc::clone(&self.snap);
+                region_button.connect_clicked(move |_| {
+                    apply_result(snap.capture_region_png());
+                });
+            }
         }
 
         // Apply crop: replaces the current buffer, resets marks.
@@ -1026,6 +1292,7 @@ impl Library {
             let crop_h = crop_h.clone();
             let draw_area = draw_area.clone();
             let state = Rc::clone(&edit_state);
+            let reset_inspector = Rc::clone(&reset_inspector);
             crop_button.connect_clicked(move |_| {
                 let (bytes, img_w, img_h) = {
                     let s = state.borrow();
@@ -1055,8 +1322,10 @@ impl Library {
                             set_status(&status, &error);
                             return;
                         }
+                        let decoded = decode_rgba(&new_bytes);
                         {
                             let mut s = state.borrow_mut();
+                            s.rgba = decoded;
                             s.bytes = Some(new_bytes);
                             s.width = clamped.2;
                             s.height = clamped.3;
@@ -1065,6 +1334,7 @@ impl Library {
                             s.drag_start_frac = None;
                             s.drag_start_widget = None;
                         }
+                        reset_inspector();
                         crop_x.set_value(0.0);
                         crop_y.set_value(0.0);
                         crop_w.set_value(clamped.2 as f64);
@@ -1083,6 +1353,7 @@ impl Library {
             let status = status.clone();
             let draw_area = draw_area.clone();
             let state = Rc::clone(&edit_state);
+            let reset_inspector = Rc::clone(&reset_inspector);
             redact_button.connect_clicked(move |_| {
                 let (bytes, rects_px) = {
                     let s = state.borrow();
@@ -1107,12 +1378,15 @@ impl Library {
                             set_status(&status, &error);
                             return;
                         }
+                        let decoded = decode_rgba(&new_bytes);
                         {
                             let mut s = state.borrow_mut();
+                            s.rgba = decoded;
                             s.bytes = Some(new_bytes);
                             s.rects.clear();
                             s.drag = None;
                         }
+                        reset_inspector();
                         draw_area.queue_draw();
                         set_status(&status, "Redactions applied.");
                     }
@@ -1214,6 +1488,7 @@ impl Library {
 
         let capture_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
         capture_row.append(&capture_button);
+        capture_row.append(&region_button);
         capture_row.append(&paste_button);
         content.append(&capture_row);
 
@@ -1233,6 +1508,47 @@ impl Library {
 
         window.set_child(Some(&content));
         window.present();
+    }
+}
+
+/// (Re)fill the inspector annotations list: wrapped text + a
+/// labelled Remove button per row (display index carried in the
+/// message; removal re-syncs the inspector afterwards).
+fn fill_annotations(list: &gtk4::ListBox, texts: &[String], sender: &relm4::Sender<LibraryMsg>) {
+    while let Some(child) = list.first_child() {
+        list.remove(&child);
+    }
+    for (index, text) in texts.iter().enumerate() {
+        let content = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        content.set_margin_start(12);
+        content.set_margin_end(12);
+        content.set_margin_top(4);
+        content.set_margin_bottom(4);
+
+        let label = gtk4::Label::new(Some(text));
+        label.set_xalign(0.0);
+        label.set_hexpand(true);
+        label.set_wrap(true);
+        content.append(&label);
+
+        let remove_button = gtk4::Button::new();
+        remove_button.set_label("Remove");
+        remove_button.set_valign(gtk4::Align::Center);
+        let accessible = format!(
+            "Remove annotation: {}",
+            text.chars().take(40).collect::<String>()
+        );
+        remove_button.set_tooltip_text(Some(&accessible));
+        remove_button.update_property(&[gtk4::accessible::Property::Label(&accessible)]);
+        let remove_sender = sender.clone();
+        remove_button.connect_clicked(move |_| {
+            remove_sender.emit(LibraryMsg::RemoveAnnotation(index));
+        });
+        content.append(&remove_button);
+
+        let row = gtk4::ListBoxRow::new();
+        row.set_child(Some(&content));
+        list.append(&row);
     }
 }
 
@@ -1821,6 +2137,31 @@ impl SimpleComponent for Library {
                                 },
                             },
 
+                            // Annotations (imperative list refilled by
+                            // sync_inspector; entry + Add below it).
+                            gtk::Label {
+                                set_label: "Annotations",
+                                set_xalign: 0.0,
+                                add_css_class: "caption",
+                                add_css_class: "sm-page-subtitle",
+                            },
+                            #[local_ref]
+                            annotations_box -> gtk::ListBox {},
+                            gtk::Box {
+                                set_orientation: gtk::Orientation::Horizontal,
+                                set_spacing: 8,
+
+                                #[local_ref]
+                                annotation_entry -> gtk::Entry {},
+                                gtk::Button {
+                                    set_label: "Add",
+                                    set_tooltip_text: Some("Add the entered text as an annotation"),
+                                    connect_clicked[sender] => move |_| {
+                                        sender.input(LibraryMsg::AddAnnotationClicked);
+                                    },
+                                },
+                            },
+
                             gtk::Separator {},
 
                             // Imperative icon+label toggles (see
@@ -2040,6 +2381,23 @@ impl SimpleComponent for Library {
                 .map(|id| init.source.references_for(id))
                 .unwrap_or_default(),
         );
+        let initial_annotations = selected_id
+            .as_deref()
+            .map(|id| init.source.annotations_for(id))
+            .unwrap_or_default();
+        let annotations_list_widget = gtk4::ListBox::new();
+        annotations_list_widget.set_selection_mode(gtk4::SelectionMode::None);
+        fill_annotations(
+            &annotations_list_widget,
+            &initial_annotations,
+            sender.input_sender(),
+        );
+        let annotation_entry_widget = gtk4::Entry::new();
+        annotation_entry_widget.set_placeholder_text(Some("Add an annotation…"));
+        annotation_entry_widget.set_hexpand(true);
+        annotation_entry_widget
+            .update_property(&[gtk4::accessible::Property::Label("New annotation")]);
+        annotation_entry_widget.set_tooltip_text(Some("Annotation text for the selected skill"));
         let initial_selected_ids: Vec<String> = selected_id.iter().cloned().collect();
         let initial_batch_text = batch_count_text(initial_selected_ids.len());
 
@@ -2075,6 +2433,10 @@ impl SimpleComponent for Library {
             inspector_body: initial_inspector_body,
             inspector_markup: initial_inspector_markup,
             inspector_references: initial_references,
+            inspector_annotations: initial_annotations,
+            annotations_list: annotations_list_widget.clone(),
+            annotation_entry: annotation_entry_widget.clone(),
+            input_sender: sender.input_sender().clone(),
             copy_status: String::new(),
             star_toggle: star_toggle_widget.clone(),
             archive_toggle: archive_toggle_widget.clone(),
@@ -2135,6 +2497,8 @@ impl SimpleComponent for Library {
         let empty_icon = &empty_icon_widget;
         let star_toggle = &star_toggle_widget;
         let archive_toggle = &archive_toggle_widget;
+        let annotations_box = &annotations_list_widget;
+        let annotation_entry = &annotation_entry_widget;
         let collections_dropdown = &collections_dropdown_widget;
         let starred_toggle = &starred_toggle_widget;
         let archived_toggle = &archived_toggle_widget;
@@ -2247,7 +2611,10 @@ impl SimpleComponent for Library {
                 } else {
                     let text = batch_references_text(&rows);
                     self.copy_status = match self.clipboard.set_text(&text) {
-                        Ok(()) => format!("Copied {} references.", rows.len()),
+                        Ok(()) => {
+                            self.source.record_history(&text);
+                            format!("Copied {} references.", rows.len())
+                        }
                         Err(error) => format!("Copy failed: {error}"),
                     };
                 }
@@ -2271,11 +2638,34 @@ impl SimpleComponent for Library {
                 }
                 let _ = sender.output(LibraryOutput::Toast(self.copy_status.clone()));
             }
+            LibraryMsg::AddAnnotationClicked => {
+                if let Some(id) = self.selected_id.clone() {
+                    let text = self.annotation_entry.text().to_string();
+                    match self.source.add_annotation(&id, &text) {
+                        Ok(()) => {
+                            self.annotation_entry.set_text("");
+                            self.copy_status.clear();
+                        }
+                        Err(error) => self.copy_status = error,
+                    }
+                    self.sync_inspector(true);
+                }
+            }
+            LibraryMsg::RemoveAnnotation(index) => {
+                if let Some(id) = self.selected_id.clone() {
+                    match self.source.remove_annotation(&id, index) {
+                        Ok(()) => self.copy_status.clear(),
+                        Err(error) => self.copy_status = error,
+                    }
+                    self.sync_inspector(true);
+                }
+            }
             LibraryMsg::StarToggled(starred) => self.set_starred(starred),
             LibraryMsg::ArchiveToggled(archived) => self.set_archived(archived),
             LibraryMsg::CopyReference => {
                 if let Some(row) = self.selected_row() {
-                    self.copy_status = copy_reference_status(&row, &*self.clipboard);
+                    self.copy_status =
+                        copy_reference_with_history(&row, &*self.clipboard, &*self.source);
                     let _ = sender.output(LibraryOutput::Toast(self.copy_status.clone()));
                 }
             }

@@ -36,6 +36,7 @@ pub fn css() -> String {
 .sm-row-selected { background-color: alpha(@accent_color, 0.12); box-shadow: inset 3px 0 0 @accent_color; transition: background 150ms ease; }
 .sm-group-header { background-color: alpha(@view_fg_color, 0.06); }
 .sm-batch-bar { background-color: alpha(@accent_color, 0.12); border-radius: 8px; padding: 6px; }
+.sm-picked-swatch { border-radius: 6px; border: 1px solid alpha(@view_fg_color, 0.35); }
 .sm-nav-library { color: @blue_3; }
 .sm-nav-quickcopy { color: @purple_3; }
 .sm-nav-settings { color: alpha(@view_fg_color, 0.55); }
@@ -185,6 +186,7 @@ mod tests {
             ".sm-row-selected",
             ".sm-group-header",
             ".sm-batch-bar",
+            ".sm-picked-swatch",
             ".sm-nav-library",
             ".sm-nav-quickcopy",
             ".sm-nav-settings",

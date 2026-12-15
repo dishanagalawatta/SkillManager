@@ -23,18 +23,20 @@ use std::sync::Arc;
 
 use sm_core::{new_task, normalize_sorts, toggle_done};
 use sm_domain::{
-    ClipboardPort, Collection, CollectionId, CollectionRepo, Command, CommandId, CommandRepo,
-    GitPort, Package, PackageId, PackageRepo, PastePort, Project, ProjectId, ProjectRepo,
-    ScreenshotPort, SettingsRepo, SkillId, SkillMeta, SkillRepo, SkillUpsert, TaskId, TaskRepo,
-    UserSkillState,
+    ClipboardHistoryRepo, ClipboardPort, Collection, CollectionId, CollectionRepo, Command,
+    CommandId, CommandRepo, GitPort, Package, PackageId, PackageRepo, PastePort, Project,
+    ProjectId, ProjectRepo, ScreenshotPort, SettingsRepo, SkillId, SkillMeta, SkillRepo,
+    SkillUpsert, TaskId, TaskRepo, UserSkillState,
 };
 
 use crate::commands_model::{CommandRow, CommandsSource};
 use crate::library_model::{
-    CollectionRow, LibraryRow, LibrarySource, SnapSource, collection_rows, preview_body,
+    CollectionRow, LibraryRow, LibrarySource, SnapSource, annotation_display_indices,
+    annotation_texts, collection_rows, preview_body,
 };
 use crate::quick_copy_model::{
-    QuickCopySource, QuickProjectRow, QuickSkillRow, SyncSummary, summarize_sync, sync_status_text,
+    HistoryRow, QuickCopySource, QuickProjectRow, QuickSkillRow, SyncSummary, summarize_sync,
+    sync_status_text,
 };
 use crate::settings_model::{
     ProjectRow, SettingsSource, app_version_string, project_rows as settings_project_rows,
@@ -224,6 +226,93 @@ impl LibrarySource for StoreLibrarySource {
             Err(_) => Vec::new(),
         }
     }
+
+    fn annotations_for(&self, id: &str) -> Vec<String> {
+        let Ok(uuid) = uuid::Uuid::parse_str(id) else {
+            return Vec::new();
+        };
+        match self.store.skill_state(SkillId(uuid)) {
+            Ok(state) => annotation_texts(&state.annotations),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    fn add_annotation(&mut self, id: &str, text: &str) -> Result<(), String> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err("Annotation must not be empty.".to_string());
+        }
+        let skill_id =
+            SkillId(uuid::Uuid::parse_str(id).map_err(|_| format!("invalid skill id: {id}"))?);
+        // Existence guard: never create orphan state for unknown skills.
+        self.store
+            .skill(skill_id)
+            .map_err(|_| format!("skill not found: {id}"))?;
+        let mut state = self
+            .store
+            .skill_state(skill_id)
+            .map_err(|e| e.to_string())?;
+        let created_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        let entry = serde_json::json!({"text": text, "created_at": created_at});
+        state.annotations = match state.annotations.clone() {
+            serde_json::Value::Array(mut items) => {
+                items.push(entry);
+                serde_json::Value::Array(items)
+            }
+            // Legacy non-array shape: preserve the old value verbatim
+            // as the first element when it displays any text, then
+            // append — nothing the user had is destroyed.
+            other => {
+                let mut items = Vec::new();
+                if !annotation_texts(&other).is_empty() {
+                    items.push(other);
+                }
+                items.push(entry);
+                serde_json::Value::Array(items)
+            }
+        };
+        // Whole-state write-back (loaded above) preserves
+        // starred/archived and any other keys.
+        self.store
+            .set_skill_state(&state)
+            .map_err(|e| e.to_string())
+    }
+
+    fn remove_annotation(&mut self, id: &str, index: usize) -> Result<(), String> {
+        let skill_id =
+            SkillId(uuid::Uuid::parse_str(id).map_err(|_| format!("invalid skill id: {id}"))?);
+        let mut state = self
+            .store
+            .skill_state(skill_id)
+            .map_err(|e| e.to_string())?;
+        let texts = annotation_texts(&state.annotations);
+        if index >= texts.len() {
+            return Err("annotation index out of range".to_string());
+        }
+        state.annotations = match state.annotations.clone() {
+            serde_json::Value::Array(mut items) => {
+                let display_indices = annotation_display_indices(&state.annotations);
+                if let Some(&array_index) = display_indices.get(index) {
+                    items.remove(array_index);
+                }
+                serde_json::Value::Array(items)
+            }
+            // Legacy single value: removing its only display row
+            // clears the annotations value.
+            _ => serde_json::Value::Null,
+        };
+        self.store
+            .set_skill_state(&state)
+            .map_err(|e| e.to_string())
+    }
+
+    fn record_history(&self, text: &str) {
+        // Best-effort (the copy already succeeded); the repo ignores
+        // empty text and prunes to the newest 50.
+        let _ = self.store.record_clipboard(text);
+    }
 }
 
 /// Pure mapping: domain projects -> QuickCopy dropdown rows, sorted
@@ -301,7 +390,36 @@ impl QuickCopySource for StoreQuickCopySource {
         // The trait takes `&mut self` but `ClipboardPort::set_text`
         // takes `&self` (implementations own their synchronization),
         // so no interior mutability is needed here.
-        self.clipboard.set_text(text).map_err(|e| e.to_string())
+        self.clipboard.set_text(text).map_err(|e| e.to_string())?;
+        // Record successful TEXT copies only (snap image copies go
+        // through set_image_png elsewhere and are never recorded).
+        let _ = self.store.record_clipboard(text);
+        Ok(())
+    }
+
+    fn history(&self, limit: usize) -> Vec<HistoryRow> {
+        self.store
+            .clipboard_history(limit)
+            .map(|entries| {
+                entries
+                    .into_iter()
+                    .map(|entry| HistoryRow {
+                        text: entry.text,
+                        created_at: entry.created_at,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn copy_history_text(&mut self, text: &str) -> Result<(), String> {
+        // Delegates the clipboard write and records the entry
+        // anew, which refreshes its recency (newest-first list).
+        self.copy(text)
+    }
+
+    fn clear_history(&mut self) {
+        let _ = self.store.clear_clipboard_history();
     }
 
     fn all_skills(&self) -> Vec<QuickSkillRow> {
@@ -692,6 +810,84 @@ impl SettingsSource for StoreSettingsSource {
             &self.diagnostics(),
             &newest_log_tail(dirs::state_dir().as_deref(), 50),
         )
+    }
+
+    fn sources(&self) -> Vec<String> {
+        self.store
+            .get_setting("skill_sources")
+            .ok()
+            .flatten()
+            .and_then(|v| v.as_array().cloned())
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn add_source(&mut self, path: &str) -> Result<usize, String> {
+        let path = crate::settings_model::normalize_source_path(path)?;
+        if !std::path::Path::new(&path).is_dir() {
+            return Err(format!("source folder does not exist: {path}"));
+        }
+        let mut sources = self.sources();
+        if !crate::settings_model::insert_source(&mut sources, &path) {
+            return Err(format!("source already added: {path}"));
+        }
+        self.persist_sources(&sources)?;
+        self.refresh_source_now(&path)
+            .map_err(|e| format!("{e} — source saved, use Rescan to retry"))
+    }
+
+    fn remove_source(&mut self, path: &str) -> Result<(), String> {
+        let path = crate::settings_model::normalize_source_path(path)?;
+        let mut sources = self.sources();
+        let Some(index) = sources.iter().position(|s| s == &path) else {
+            return Err(format!("source not found: {path}"));
+        };
+        sources.remove(index);
+        self.persist_sources(&sources)
+    }
+
+    fn rescan_source(&self, path: &str) -> Result<usize, String> {
+        let path = crate::settings_model::normalize_source_path(path)?;
+        if !self.sources().contains(&path) {
+            return Err(format!("source not found: {path}"));
+        }
+        self.refresh_source_now(&path)
+    }
+}
+
+impl StoreSettingsSource {
+    fn persist_sources(&self, sources: &[String]) -> Result<(), String> {
+        let value = serde_json::Value::Array(
+            sources
+                .iter()
+                .map(|s| serde_json::Value::String(s.clone()))
+                .collect(),
+        );
+        self.store
+            .set_setting("skill_sources", value)
+            .map_err(|e| e.to_string())
+    }
+
+    /// Index one skill source projectlessly (skills get no project)
+    /// via the shared core refresh (identical upsert semantics to
+    /// project indexing, `project_id: None`).
+    fn refresh_source_now(&self, path: &str) -> Result<usize, String> {
+        let home =
+            dirs::home_dir().ok_or_else(|| "could not determine home directory".to_string())?;
+        let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+        sm_core::refresh::refresh_source_skills(
+            self.store.as_ref(),
+            std::path::Path::new(path),
+            &home,
+            &cwd,
+        )
+        .map(|report| report.indexed)
+        .map_err(|e| e.to_string())
     }
 }
 
@@ -1139,6 +1335,26 @@ impl PackagesSource for StorePackagesSource {
             .into_iter()
             .find(|p| p.id == package_id)
             .ok_or_else(|| format!("package not found: {id}"))?;
+        // Keep the on-disk folder in step with the display name:
+        // dest is dest_root/<sanitized name> (see check_update), so
+        // a rename without moving the folder would orphan the clone.
+        // Move first; the DB row updates only after the rename
+        // succeeds (a rename failure leaves the row unchanged).
+        let new_folder = sm_core::packages::sanitize_package_name(&name)
+            .map_err(|e| short_error(&e.to_string()))?;
+        let old_folder =
+            sm_core::packages::sanitize_package_name(&package.name).unwrap_or_default();
+        if !old_folder.is_empty() && old_folder != new_folder {
+            let old_dest = self.dest_root.join(&old_folder);
+            let new_dest = self.dest_root.join(&new_folder);
+            if old_dest.is_dir() {
+                if new_dest.exists() {
+                    return Err(format!("{new_folder} folder already exists"));
+                }
+                std::fs::rename(&old_dest, &new_dest)
+                    .map_err(|e| format!("could not move package folder {old_folder}: {e}"))?;
+            }
+        }
         package.name = name;
         package.source_url = url;
         self.store
@@ -1188,6 +1404,12 @@ impl SnapSource for StoreSnapSource {
     fn capture_png(&self) -> Result<Vec<u8>, String> {
         self.screenshot
             .capture_full_png()
+            .map_err(|e| e.to_string())
+    }
+
+    fn capture_region_png(&self) -> Result<Vec<u8>, String> {
+        self.screenshot
+            .capture_interactive_png()
             .map_err(|e| e.to_string())
     }
 
@@ -2505,16 +2727,8 @@ mod tests {
         assert!(source.update_package("missing", "x", "https://x").is_err());
         assert_eq!(source.packages()[0].name, "Marketing Renamed");
 
-        // Check: dest dir is under the ORIGINAL sanitized name, so
-        // after a rename the folder lookup must still find the row
-        // (it recomputes from the CURRENT name — renamed packages
-        // report the missing folder honestly rather than checking a
-        // different package's tree).
-        let missing = source.check_update(&id).unwrap_err();
-        assert!(missing.contains("not found"), "error was: {missing}");
-
-        // Rename back: folder resolves again; HEAD unchanged -> up to date.
-        source.update_package(&id, "Marketing Skills", url).unwrap();
+        // Rename moved the folder (P4), so Check resolves the new
+        // dest directly: HEAD unchanged -> up to date.
         assert_eq!(source.check_update(&id).unwrap(), "Up to date (abc1234)");
 
         // Fetch moves HEAD -> update available with both shorts.
@@ -2654,5 +2868,231 @@ mod tests {
         assert_eq!(newest_log_tail(None, 50), "");
 
         let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn store_annotations_add_remove_preserves_flags_and_shapes() {
+        let store = Arc::new(sm_store::Store::open_in_memory().unwrap());
+        let skill_id = store
+            .upsert_skill(&SkillUpsert {
+                canonical_path: PathBuf::from("/x/demo/SKILL.md"),
+                name: "demo".to_string(),
+                description: "Demo.".to_string(),
+                project_id: None,
+                version: None,
+                category: String::new(),
+                tags: Vec::new(),
+                body_text: String::new(),
+            })
+            .unwrap();
+        // Seed flags + a legacy single-object annotations shape.
+        let mut state = store.skill_state(skill_id).unwrap();
+        state.starred = true;
+        state.archived = true;
+        state.annotations = serde_json::json!({"text": "legacy note", "points": [1, 2]});
+        store.set_skill_state(&state).unwrap();
+
+        let mut source = StoreLibrarySource::new(store.clone());
+        let id = skill_id.to_string();
+        assert_eq!(source.annotations_for(&id), ["legacy note"]);
+
+        // Add: legacy object preserved verbatim as first element.
+        source.add_annotation(&id, "  second note  ").unwrap();
+        assert_eq!(source.annotations_for(&id), ["legacy note", "second note"]);
+        let saved = store.skill_state(skill_id).unwrap();
+        assert!(saved.starred && saved.archived, "flags preserved");
+        let items = saved.annotations.as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(
+            items[0]["points"],
+            serde_json::json!([1, 2]),
+            "legacy object intact"
+        );
+        assert_eq!(items[1]["text"], "second note");
+        assert!(items[1]["created_at"].as_i64().unwrap() > 0);
+
+        // Remove display index 0 (the legacy object).
+        source.remove_annotation(&id, 0).unwrap();
+        assert_eq!(source.annotations_for(&id), ["second note"]);
+        let saved = store.skill_state(skill_id).unwrap();
+        assert!(saved.starred && saved.archived);
+
+        assert!(source.add_annotation(&id, " ").is_err());
+        assert!(source.remove_annotation(&id, 9).is_err());
+        assert!(source.add_annotation("not-a-uuid", "x").is_err());
+        assert!(source.annotations_for("not-a-uuid").is_empty());
+
+        // Null shape: add starts a fresh array; remove-all clears to empty array.
+        let mut state = store.skill_state(skill_id).unwrap();
+        state.annotations = serde_json::Value::Null;
+        store.set_skill_state(&state).unwrap();
+        source.add_annotation(&id, "fresh").unwrap();
+        assert_eq!(source.annotations_for(&id), ["fresh"]);
+        source.remove_annotation(&id, 0).unwrap();
+        assert!(source.annotations_for(&id).is_empty());
+    }
+
+    #[test]
+    fn store_sources_add_rescan_remove_indexes_projectless() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let root =
+            std::env::temp_dir().join(format!("sm-ui-sources-{}-{nanos}", std::process::id()));
+        let src = root.join("mysrc");
+        std::fs::create_dir_all(src.join("alpha-skill")).unwrap();
+        std::fs::write(
+            src.join("alpha-skill").join("SKILL.md"),
+            "---\nname: alpha-skill\ndescription: From a source.\n---\n# Alpha\n",
+        )
+        .unwrap();
+        std::fs::write(
+            src.join("alpha-skill").join("SKILL.md"),
+            "---\nname: alpha-skill\ndescription: From a source.\n---\n# Alpha\n",
+        )
+        .unwrap();
+
+        let store = Arc::new(sm_store::Store::open_in_memory().unwrap());
+        let mut source = StoreSettingsSource::new(store.clone(), false);
+        let path_str = src.to_string_lossy().into_owned();
+
+        assert!(source.sources().is_empty());
+        assert!(source.add_source("/nonexistent-sm-ui-source").is_err());
+        assert_eq!(
+            source.add_source(&path_str).unwrap(),
+            1,
+            "one skill indexed"
+        );
+        assert_eq!(source.sources(), std::slice::from_ref(&path_str));
+        assert!(source.add_source(&path_str).is_err(), "duplicate rejected");
+
+        // Indexed projectlessly.
+        let skills = store.list_skills(None).unwrap();
+        assert_eq!(skills.len(), 1);
+        assert_eq!(skills[0].name, "alpha-skill");
+        assert_eq!(skills[0].project_id, None);
+
+        assert_eq!(source.rescan_source(&path_str).unwrap(), 1);
+        assert!(source.rescan_source("/elsewhere").is_err());
+
+        source.remove_source(&path_str).unwrap();
+        assert!(source.sources().is_empty());
+        assert!(source.remove_source(&path_str).is_err());
+        // Skills stay indexed after source removal.
+        assert_eq!(store.list_skills(None).unwrap().len(), 1);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn store_history_records_via_copy_paths() {
+        let store = Arc::new(sm_store::Store::open_in_memory().unwrap());
+        let clipboard = Arc::new(FakeClipboard::new());
+        let mut quick = StoreQuickCopySource::new(store.clone(), clipboard.clone());
+        let library = StoreLibrarySource::new(store.clone());
+
+        assert!(quick.history(10).is_empty());
+        quick.copy("/first/path").unwrap();
+        quick.copy("").unwrap(); // empty copy records nothing (repo rules)
+        library.record_history("/library/path");
+        assert_eq!(
+            clipboard.texts(),
+            ["/first/path".to_string(), "".to_string()]
+        );
+
+        let history = quick.history(10);
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].text, "/library/path", "newest first");
+        assert!(history[0].created_at > 0);
+        assert_eq!(history[1].text, "/first/path");
+
+        // Re-copy via history refreshes recency.
+        quick.copy_history_text("/first/path").unwrap();
+        assert_eq!(quick.history(10)[0].text, "/first/path");
+
+        // Failed clipboard copy records nothing new.
+        let failing =
+            StoreQuickCopySource::new(store.clone(), Arc::new(FakeClipboard::failing("down")));
+        let mut failing = failing;
+        assert!(failing.copy("/never").is_err());
+        // 3 rows: /first, /library/path, /first again (re-copy records anew).
+        assert_eq!(quick.history(10).len(), 3);
+
+        quick.clear_history();
+        assert!(quick.history(10).is_empty());
+    }
+
+    #[test]
+    fn store_package_rename_moves_folder_and_check_still_works() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let root =
+            std::env::temp_dir().join(format!("sm-ui-pkgrename-{}-{nanos}", std::process::id()));
+        let dest_root = root.join("packages");
+
+        let store = Arc::new(sm_store::Store::open_in_memory().unwrap());
+        let git = Arc::new(FakeGitPort::new(Some("abc1234".to_string())));
+        let mut source = StorePackagesSource::new(store.clone(), git.clone(), dest_root.clone());
+
+        // FakeGitPort clone plants dest/skill-one.
+        source
+            .install("https://example.invalid/orig.git", Some("Orig Pkg"))
+            .unwrap();
+        let id = source.packages()[0].id.clone();
+        let old_dir = dest_root.join("Orig_Pkg");
+        let new_dir = dest_root.join("Renamed_Pkg");
+        assert!(old_dir.is_dir(), "install planted folder");
+
+        // Rename via edit: folder moves, DB row follows.
+        source
+            .update_package(&id, "Renamed Pkg", "https://example.invalid/new.git")
+            .unwrap();
+        assert!(!old_dir.exists(), "old folder moved away");
+        assert!(
+            new_dir.join("skill-one").join("SKILL.md").exists(),
+            "tree preserved"
+        );
+        assert_eq!(source.packages()[0].name, "Renamed Pkg");
+
+        // Check now resolves the NEW folder (previously "not found").
+        assert_eq!(source.check_update(&id).unwrap(), "Up to date (abc1234)");
+
+        // Collision: plant another dest folder, rename onto it refused.
+        source
+            .install("https://example.invalid/other.git", Some("Other Pkg"))
+            .unwrap();
+        let other_id = source
+            .packages()
+            .iter()
+            .find(|p| p.name == "Other Pkg")
+            .unwrap()
+            .id
+            .clone();
+        let error = source
+            .update_package(&other_id, "Renamed Pkg", "https://example.invalid/o.git")
+            .unwrap_err();
+        assert!(
+            error.contains("folder already exists"),
+            "error was: {error}"
+        );
+        assert!(
+            !error.contains(&dest_root.to_string_lossy().into_owned()),
+            "{error}"
+        );
+        // Row unchanged after refused rename.
+        assert_eq!(
+            source
+                .packages()
+                .iter()
+                .find(|p| p.id == other_id)
+                .unwrap()
+                .name,
+            "Other Pkg"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

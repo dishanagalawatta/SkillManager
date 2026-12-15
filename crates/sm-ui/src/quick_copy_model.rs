@@ -173,6 +173,45 @@ pub trait QuickCopySource {
     /// Repo-wide sync overview: one summary per project (sorted by
     /// project name in implementations).
     fn sync_summaries(&self) -> Vec<SyncSummary>;
+
+    /// Recent clipboard-history entries, newest first (at most
+    /// `limit`).
+    fn history(&self, limit: usize) -> Vec<HistoryRow>;
+
+    /// Copy a history entry's text to the clipboard again (and
+    /// record it anew, refreshing its recency).
+    fn copy_history_text(&mut self, text: &str) -> Result<(), String>;
+
+    /// Forget every history entry.
+    fn clear_history(&mut self);
+}
+
+/// One clipboard-history row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryRow {
+    pub text: String,
+    /// Unix seconds.
+    pub created_at: i64,
+}
+
+/// Format unix seconds as UTC `HH:MM` (manual arithmetic — no
+/// chrono dependency; local offset is NOT applied, noted). Pure.
+pub fn format_time(secs: i64) -> String {
+    let day = secs.rem_euclid(86_400);
+    format!("{:02}:{:02}", day / 3600, (day % 3600) / 60)
+}
+
+/// One-line history preview: first line, trimmed, ellipsised after
+/// 60 chars. Pure.
+pub fn history_preview(text: &str) -> String {
+    let first = text.lines().next().unwrap_or("").trim();
+    if first.chars().count() <= 60 {
+        first.to_string()
+    } else {
+        let mut out: String = first.chars().take(60).collect();
+        out.push('…');
+        out
+    }
 }
 
 /// One recorded fake deploy (see [`InMemoryQuickCopySource::deploys`]).
@@ -280,6 +319,8 @@ pub struct InMemoryQuickCopySource {
     copied: Vec<String>,
     deploys: Vec<DeployRecord>,
     fail_with: Option<String>,
+    /// Newest-first clipboard history (mirrors the store's 50 cap).
+    history: Vec<HistoryRow>,
 }
 
 impl InMemoryQuickCopySource {
@@ -293,7 +334,25 @@ impl InMemoryQuickCopySource {
             copied: Vec::new(),
             deploys: Vec::new(),
             fail_with: None,
+            history: Vec::new(),
         }
+    }
+
+    fn record_history_text(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        self.history.insert(
+            0,
+            HistoryRow {
+                text: text.to_string(),
+                created_at: secs,
+            },
+        );
+        self.history.truncate(50);
     }
 
     /// The demo seed set used by dev runs until the integrator wires
@@ -342,7 +401,20 @@ impl QuickCopySource for InMemoryQuickCopySource {
             return Err(error.clone());
         }
         self.copied.push(text.to_string());
+        self.record_history_text(text);
         Ok(())
+    }
+
+    fn history(&self, limit: usize) -> Vec<HistoryRow> {
+        self.history.iter().take(limit).cloned().collect()
+    }
+
+    fn copy_history_text(&mut self, text: &str) -> Result<(), String> {
+        self.copy(text)
+    }
+
+    fn clear_history(&mut self) {
+        self.history.clear();
     }
 
     fn all_skills(&self) -> Vec<QuickSkillRow> {
@@ -652,6 +724,60 @@ mod tests {
         );
         assert_eq!(sync_stale_names_text(&[], 5), "");
         assert_eq!(sync_stale_names_text(&["a".to_string()], 5), "a");
+    }
+
+    #[test]
+    fn history_helpers_format_time_and_preview() {
+        assert_eq!(format_time(0), "00:00");
+        assert_eq!(format_time(3_661), "01:01");
+        assert_eq!(format_time(86_399), "23:59");
+        assert_eq!(format_time(86_400 + 3_600), "01:00");
+        assert_eq!(format_time(-1), "23:59");
+        assert_eq!(format_time(1_700_000_000), "22:13");
+
+        assert_eq!(history_preview("one line"), "one line");
+        assert_eq!(history_preview("first\nsecond\n"), "first");
+        assert_eq!(history_preview("  padded  \nrest"), "padded");
+        assert_eq!(history_preview(""), "");
+        let long = "x".repeat(70);
+        let previewed = history_preview(&long);
+        assert_eq!(previewed.chars().count(), 61);
+        assert!(previewed.ends_with('…'));
+    }
+
+    #[test]
+    fn fake_history_records_newest_first_and_caps() {
+        let mut source = InMemoryQuickCopySource::demo();
+        assert!(source.history(10).is_empty());
+        source.copy("/first").unwrap();
+        source.copy("/second\nmultiline").unwrap();
+        let history = source.history(10);
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].text, "/second\nmultiline", "newest first");
+        assert_eq!(history[1].text, "/first");
+        assert_eq!(source.history(1).len(), 1);
+
+        // Re-copying a history entry records it anew at the front.
+        source.copy_history_text("/first").unwrap();
+        assert_eq!(source.history(10)[0].text, "/first");
+
+        // Failed copies record nothing.
+        source.fail_copies_with("nope");
+        assert!(source.copy("/never").is_err());
+        assert_eq!(source.history(10)[0].text, "/first");
+
+        source.clear_history();
+        assert!(source.history(10).is_empty());
+
+        // 50-entry cap mirrors the store.
+        let mut capped = InMemoryQuickCopySource::demo();
+        for i in 0..55 {
+            capped.copy(&format!("entry-{i}")).unwrap();
+        }
+        let history = capped.history(100);
+        assert_eq!(history.len(), 50);
+        assert_eq!(history[0].text, "entry-54");
+        assert_eq!(history[49].text, "entry-5");
     }
 
     #[test]

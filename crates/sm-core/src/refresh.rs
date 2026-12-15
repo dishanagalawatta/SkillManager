@@ -8,6 +8,12 @@
 //! and carrying the rich frontmatter data (version/tags/body) that the
 //! lean `SkillMeta` inventory row cannot.
 //!
+//! Source roots (parity P4: skill roots that are not projects) use
+//! [`refresh_source_skills`] — identical scan/upsert, but upserts
+//! carry `project_id: None`. Both entry points share one inner
+//! implementation ([`refresh_root_skills`]); the only difference is
+//! the stamped project id.
+//!
 //! Error policy:
 //!
 //! * Discovery never fails — broken/unreadable `SKILL.md` files become
@@ -23,7 +29,7 @@
 //!   their (idempotent) upserts, later projects are not attempted.
 
 use crate::discovery::{DiscoveryWarning, discover_skills_detailed_with_context};
-use sm_domain::{DomainError, Project, SkillRepo, SkillUpsert};
+use sm_domain::{DomainError, Project, ProjectId, SkillRepo, SkillUpsert};
 use std::path::Path;
 use thiserror::Error;
 
@@ -71,13 +77,41 @@ pub fn refresh_project_skills(
     home: &Path,
     cwd: &Path,
 ) -> Result<RefreshReport, RefreshError> {
-    let outcome = discover_skills_detailed_with_context(&project.path, home, cwd);
+    refresh_root_skills(repo, &project.path, Some(project.id), home, cwd)
+}
+
+/// Re-index every discoverable skill under a *source root* (a skill
+/// directory tree that is not a registered project — parity P4),
+/// upserting with `project_id: None` (source roots are projectless).
+///
+/// Same error policy as [`refresh_project_skills`]: discovery
+/// warnings never abort (a missing root yields `indexed: 0` plus a
+/// warning), and the first store error aborts with no report.
+pub fn refresh_source_skills(
+    repo: &dyn SkillRepo,
+    root: &Path,
+    home: &Path,
+    cwd: &Path,
+) -> Result<RefreshReport, RefreshError> {
+    refresh_root_skills(repo, root, None, home, cwd)
+}
+
+/// Shared scan+upsert core for project and source refreshes; the
+/// only variable is the stamped `project_id`.
+fn refresh_root_skills(
+    repo: &dyn SkillRepo,
+    root: &Path,
+    project_id: Option<ProjectId>,
+    home: &Path,
+    cwd: &Path,
+) -> Result<RefreshReport, RefreshError> {
+    let outcome = discover_skills_detailed_with_context(root, home, cwd);
     for discovered in &outcome.skills {
         let upsert = SkillUpsert {
             canonical_path: discovered.meta.canonical_path.clone(),
             name: discovered.meta.name.clone(),
             description: discovered.meta.description.clone(),
-            project_id: Some(project.id),
+            project_id,
             version: discovered.frontmatter.version.clone(),
             tags: discovered.frontmatter.tags.clone(),
             category: discovered.meta.category.clone(),
@@ -244,7 +278,7 @@ mod tests {
     fn plant_project(tree: &TempTree, rel_root: &str) -> Project {
         tree.write(
             &format!("{rel_root}/alpha/SKILL.md"),
-            "---\nname: alpha-skill\ndescription: Alpha description.\nversion: \"1.2.0\"\ntags: [release, changelog]\n---\n# Alpha\n\nAlpha body text.\n",
+            "---\nname: alpha-skill\ndescription: Alpha description.\nversion: \"1.2.0\"\ntags: [release, changelog]\ncategory: development\n---\n# Alpha\n\nAlpha body text.\n",
         );
         tree.write(
             &format!("{rel_root}/beta/SKILL.md"),
@@ -298,6 +332,7 @@ mod tests {
         assert_eq!(alpha.description, "Alpha description.");
         assert_eq!(alpha.version.as_deref(), Some("1.2.0"));
         assert_eq!(alpha.tags, ["release", "changelog"]);
+        assert_eq!(alpha.category, "development");
         assert!(
             alpha.body_text.contains("Alpha body text."),
             "{:?}",
@@ -388,6 +423,74 @@ mod tests {
         let upserts = repo.upserts();
         assert_eq!(upserts.len(), 2);
         assert!(upserts.iter().all(|u| u.project_id == Some(first.id)));
+    }
+
+    #[test]
+    fn refresh_source_indexes_projectless_with_rich_fields() {
+        let tree = TempTree::new("source-basic");
+        // Reuse the project fixture builder; only its path (a source
+        // root here) is used — no Project row is involved.
+        let planted = plant_project(&tree, "source-root");
+        let repo = FakeSkillRepo::new();
+        let (home, cwd) = home_cwd();
+
+        let report = refresh_source_skills(&repo, &planted.path, &home, &cwd).unwrap();
+
+        assert_eq!(report.indexed, 2);
+        assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
+        assert!(
+            report.warnings[0]
+                .path
+                .ends_with(Path::new("broken").join("SKILL.md"))
+        );
+
+        let upserts = repo.upserts();
+        assert_eq!(upserts.len(), 2);
+        // Source roots are projectless: every upsert carries None.
+        assert!(upserts.iter().all(|u| u.project_id.is_none()));
+
+        let alpha = upsert_named(&upserts, "alpha-skill");
+        assert_eq!(alpha.description, "Alpha description.");
+        assert_eq!(alpha.version.as_deref(), Some("1.2.0"));
+        assert_eq!(alpha.tags, ["release", "changelog"]);
+        assert_eq!(alpha.category, "development");
+        assert!(alpha.body_text.contains("Alpha body text."));
+
+        let beta = upsert_named(&upserts, "beta-skill");
+        assert_eq!(beta.version, None);
+        assert!(beta.body_text.contains("Beta body."));
+    }
+
+    #[test]
+    fn refresh_source_aborts_on_first_store_error_without_report() {
+        let tree = TempTree::new("source-abort");
+        let planted = plant_project(&tree, "source-root");
+        let repo = FakeSkillRepo::failing_on(2);
+        let (home, cwd) = home_cwd();
+
+        let err = refresh_source_skills(&repo, &planted.path, &home, &cwd).unwrap_err();
+
+        assert!(
+            matches!(&err, RefreshError::Store(DomainError::Storage(msg)) if msg.contains("call 2")),
+            "{err:?}"
+        );
+        assert_eq!(repo.upserts().len(), 2);
+        assert!(repo.upserts().iter().all(|u| u.project_id.is_none()));
+    }
+
+    #[test]
+    fn refresh_source_missing_root_is_empty_with_warning() {
+        let tree = TempTree::new("source-missing");
+        let missing = tree.root().join("no-such-source");
+        let repo = FakeSkillRepo::new();
+        let (home, cwd) = home_cwd();
+
+        let report = refresh_source_skills(&repo, &missing, &home, &cwd).unwrap();
+
+        assert_eq!(report.indexed, 0);
+        assert_eq!(report.warnings.len(), 1);
+        assert_eq!(report.warnings[0].path, missing);
+        assert!(repo.upserts().is_empty());
     }
 
     #[test]
