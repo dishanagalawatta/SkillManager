@@ -188,6 +188,15 @@ pub fn empty_state_text(total: usize, filtered: usize) -> Option<&'static str> {
     }
 }
 
+/// Whether the inspector card should be on screen: only with an
+/// active selection. No selection (including the empty-inventory
+/// state, where the big empty-state block owns the width) hides the
+/// card entirely so the list expands into the space. Pure predicate
+/// behind the card's `#[watch]` visibility.
+pub fn inspector_visible(selected_id: Option<&str>) -> bool {
+    selected_id.is_some()
+}
+
 /// Pure selection restoration for a rebuilt filtered subset: keep the
 /// previously selected row when it is still visible, else fall back
 /// to the first visible row, else `None`. Returns the position within
@@ -278,6 +287,11 @@ impl Library {
     /// nothing (small text-only line under the list).
     fn show_no_match(&self) -> bool {
         !self.rows.borrow().is_empty() && self.filtered.is_empty()
+    }
+
+    /// Inspector card visibility (see [`inspector_visible`]).
+    fn show_inspector(&self) -> bool {
+        inspector_visible(self.selected_id.as_deref())
     }
 
     /// Refresh the inspector snapshot fields from the selected row.
@@ -922,25 +936,20 @@ impl SimpleComponent for Library {
                     },
                 },
 
+                // Inspector card: only exists visually with a
+                // selection (hidden otherwise — the list expands, and
+                // in the empty-inventory state the empty-state block
+                // owns the full width).
                 adw::Bin {
                     set_size_request: (300, -1),
+                    #[watch]
+                    set_visible: model.show_inspector(),
                     #[wrap(Some)]
                     set_child = &gtk::Box {
                         set_orientation: gtk::Orientation::Vertical,
                         set_spacing: 10,
                         set_margin_all: 14,
                         add_css_class: "card",
-
-                        gtk::Label {
-                            set_label: "Select a skill",
-                            set_halign: gtk::Align::Center,
-                            set_valign: gtk::Align::Center,
-                            set_vexpand: true,
-                            set_wrap: true,
-                            #[watch]
-                            set_visible: model.selected_id.is_none(),
-                            add_css_class: "sm-page-subtitle",
-                        },
 
                         gtk::Box {
                             set_orientation: gtk::Orientation::Vertical,
@@ -1456,6 +1465,16 @@ mod tests {
     fn empty_state_text_none_when_results_exist() {
         assert_eq!(empty_state_text(12, 1), None);
         assert_eq!(empty_state_text(12, 12), None);
+    }
+
+    #[test]
+    fn inspector_visible_only_with_selection() {
+        assert!(inspector_visible(Some("any-id")));
+        assert!(!inspector_visible(None));
+        // Empty inventory is exactly the None case: no selection can
+        // exist, so the card stays hidden and the empty-state block
+        // owns the full width.
+        assert!(!inspector_visible(None));
     }
 
     #[test]

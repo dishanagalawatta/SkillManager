@@ -1,48 +1,40 @@
-//! Semantic theme tokens for the GTK UI (lane 04a spike of the 04b pipeline).
+//! Semantic theme tokens for the GTK UI.
 //!
-//! This is the ONLY module allowed to contain colour literals. Widgets
-//! reference the generated CSS classes / `@define-color` names instead —
-//! the same rule the Python era enforced with `Theme.qml` tokens
-//! (AGENTS.md: "no hardcoded colors/sizes in QML"), carried over to GTK.
+//! This is the ONLY module allowed to contain colour values. Widgets
+//! reference the generated CSS classes instead — the same rule the
+//! Python era enforced with `Theme.qml` tokens (AGENTS.md: "no
+//! hardcoded colors/sizes in QML"), carried over to GTK.
 //!
-//! Lane 04b replaces these three spike colours with the palette extracted
-//! from the old `Theme.qml`; the plumbing (`install()` + class names) is
-//! the part meant to survive.
+//! Scheme adaptation (Stage-A-dark audit): every colour below is a
+//! libadwaita/GTK *named* colour that flips with the light/dark
+//! scheme — there are deliberately **no hex literals at all** in the
+//! generated CSS (unit-tested invariant). Names verified against the
+//! container's libadwaita 1.5 stylesheets
+//! (`/org/gnome/Adwaita/styles/*` in the gresource): `sidebar_bg_color`,
+//! `view_bg_color`, `card_bg_color`, `accent_bg_color`,
+//! `accent_fg_color` (white in both schemes), `view_fg_color`.
+//! (`dim_label_color` does not exist in adw 1.5, so muted text uses
+//! `alpha(@view_fg_color, 0.55)`.) The previous hardcoded surface /
+//! muted hex tokens are gone: on a dark system they produced a cream
+//! sidebar with white-on-cream text.
 
-/// Primary accent (petrol teal) — spike headings and the active sidebar page.
-pub const COLOR_ACCENT: &str = "#0e7a6d";
-/// Warm paper surface tint — spike page backgrounds.
-pub const COLOR_SURFACE: &str = "#f7f5f0";
-/// Muted secondary text — spike subtitles and hints.
-pub const COLOR_MUTED: &str = "#6f6a61";
-
-/// The generated stylesheet: token definitions first, then the handful of
-/// semantic classes widgets may use. Pure function so the token pipeline is
+/// The generated stylesheet: semantic classes only, all colours from
+/// adaptive named colours. Pure function so the token pipeline is
 /// unit-testable headless (no display, no GTK initialisation).
 pub fn css() -> String {
-    format!(
-        "\
-@define-color sm_accent {accent};
-@define-color sm_surface {surface};
-@define-color sm_muted {muted};
-
-.sm-spike-title {{ color: @sm_accent; }}
-.sm-page-subtitle {{ color: @sm_muted; }}
-.sm-spike-page {{ background-color: @sm_surface; }}
-.sm-skill-name {{ font-weight: 700; }}
-.sm-skill-detail {{ color: @sm_muted; font-family: monospace; }}
-.sm-archived {{ opacity: 0.55; }}
-.sm-done {{ text-decoration-line: line-through; }}
-.sm-sidebar {{ background-color: @sm_surface; }}
-.sm-icon-tile {{ background-color: @sm_surface; border-radius: 8px; padding: 6px; }}
-.sm-nav-selected {{ background-color: @sm_accent; color: white; }}
-.sm-pill-selected {{ background-color: @sm_accent; color: white; }}
-.sm-metadata-label {{ color: @sm_muted; font-weight: 600; }}
-",
-        accent = COLOR_ACCENT,
-        surface = COLOR_SURFACE,
-        muted = COLOR_MUTED,
-    )
+    "\
+.sm-page-subtitle { color: alpha(@view_fg_color, 0.55); }
+.sm-skill-name { font-weight: 700; }
+.sm-skill-detail { color: alpha(@view_fg_color, 0.55); font-family: monospace; }
+.sm-archived { opacity: 0.55; }
+.sm-done { text-decoration-line: line-through; }
+.sm-sidebar { background-color: @sidebar_bg_color; }
+.sm-icon-tile { background-color: @card_bg_color; border-radius: 8px; padding: 6px; }
+.sm-nav-selected { background-color: @accent_bg_color; color: @accent_fg_color; }
+.sm-pill-selected { background-color: @accent_bg_color; color: @accent_fg_color; }
+.sm-metadata-label { color: alpha(@view_fg_color, 0.55); font-weight: 600; }
+"
+    .to_string()
 }
 
 /// Install the generated CSS on the default display.
@@ -68,22 +60,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn css_defines_every_token() {
+    fn css_contains_no_hardcoded_hex_or_rgb_colors() {
+        // Scheme-adaptation invariant: NO literal colours anywhere in
+        // the generated CSS — every colour is an adaptive named
+        // colour defined by libadwaita/GTK, so light and dark both
+        // render correctly. (The old cream-surface token broke dark
+        // mode: white text on a hardcoded light background.)
         let css = css();
-        for token in [
-            "@define-color sm_accent",
-            "@define-color sm_surface",
-            "@define-color sm_muted",
+        assert!(
+            !css.contains('#'),
+            "hex colour literal leaked into CSS:\n{css}"
+        );
+        assert!(
+            !css.contains("rgb("),
+            "rgb() colour literal leaked into CSS:\n{css}"
+        );
+        // No dangling references to removed custom tokens.
+        assert!(
+            !css.contains("@sm_"),
+            "stale custom token reference in CSS:\n{css}"
+        );
+    }
+
+    #[test]
+    fn css_uses_adaptive_named_colors() {
+        let css = css();
+        for name in [
+            "@sidebar_bg_color",
+            "@card_bg_color",
+            "@accent_bg_color",
+            "@accent_fg_color",
+            "@view_fg_color",
         ] {
-            assert!(css.contains(token), "missing token {token} in:\n{css}");
-        }
-        // The literal colours live in the token definitions and nowhere else.
-        for colour in [COLOR_ACCENT, COLOR_SURFACE, COLOR_MUTED] {
-            assert_eq!(
-                css.matches(colour).count(),
-                1,
-                "{colour} leaked outside its token"
-            );
+            assert!(css.contains(name), "missing adaptive colour {name}");
         }
     }
 
@@ -91,9 +100,7 @@ mod tests {
     fn css_defines_widget_classes() {
         let css = css();
         for class in [
-            ".sm-spike-title",
             ".sm-page-subtitle",
-            ".sm-spike-page",
             ".sm-skill-name",
             ".sm-skill-detail",
             ".sm-archived",
@@ -106,19 +113,17 @@ mod tests {
         ] {
             assert!(css.contains(class), "missing class {class}");
         }
-        // Classes reference tokens, never raw colours.
-        assert!(css.contains("color: @sm_accent"));
-        assert!(css.contains("color: @sm_muted"));
-        assert!(css.contains("background-color: @sm_surface"));
-        // Lane 04b skill rows: bold name, monospace muted detail, dimmed archive.
+        // Classes reference adaptive named colours, never literals.
+        assert!(css.contains("background-color: @sidebar_bg_color"));
+        assert!(css.contains("background-color: @accent_bg_color"));
+        assert!(css.contains("color: @accent_fg_color"));
+        assert!(css.contains("color: alpha(@view_fg_color, 0.55)"));
         assert!(css.contains("font-weight: 700"));
         assert!(css.contains("font-family: monospace"));
         assert!(css.contains("opacity: 0.55"));
         assert!(css.contains("text-decoration-line: line-through"));
-        // Stage A: sidebar surface, icon tiles, selected nav/pill accents.
         assert!(css.contains("padding: 6px"));
         assert!(css.contains("border-radius: 8px"));
-        assert_eq!(css.matches("background-color: @sm_accent").count(), 2);
         assert!(css.contains("font-weight: 600"));
     }
 }

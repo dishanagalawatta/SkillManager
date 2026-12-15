@@ -49,6 +49,9 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # dbus-x11: session-bus tools (dbus-launch) for container GUI runtime
 # passes under Xvfb; without it GTK warns "Unable to acquire session
 # bus: dbus-launch not found" (integrator runtime follow-up, 2026-12-14).
+# gsettings-desktop-schemas: org.gnome.desktop.interface schema so
+# `gsettings set ... color-scheme prefer-dark` works in-container for
+# dark-mode screenshot verification (dark-theme follow-up, 2026-12-15).
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
         build-essential \
@@ -58,6 +61,7 @@ RUN apt-get update \
         libdbus-1-dev \
         libssl-dev \
         dbus-x11 \
+        gsettings-desktop-schemas \
         mold \
         ca-certificates \
         curl \
