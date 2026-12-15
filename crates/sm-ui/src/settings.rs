@@ -29,6 +29,12 @@ use sm_domain::ClipboardPort;
 
 use crate::library_model::CollectionRow;
 use crate::settings_model::{ProjectRow, SNAP_COMMAND, SettingsSource, hotkey_guidance};
+
+/// Transient feedback forwarded to the shell's toast overlay.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SettingsOutput {
+    Toast(String),
+}
 use crate::tasks_model::{TaskRow, TasksSource};
 
 /// Initialisation payload: settings + tasks sources and the clipboard
@@ -420,13 +426,13 @@ fn fill_tasks_dropdown(dropdown: &gtk4::DropDown, projects: &[ProjectRow], selec
 impl SimpleComponent for Settings {
     type Init = SettingsInit;
     type Input = SettingsMsg;
-    type Output = ();
+    type Output = SettingsOutput;
 
     view! {
         gtk::Box {
             set_orientation: gtk::Orientation::Vertical,
             set_spacing: 12,
-            set_margin_all: 18,
+            set_margin_all: 24,
             set_focusable: true,
 
             gtk::Label {
@@ -567,15 +573,21 @@ impl SimpleComponent for Settings {
                 },
             },
 
-            #[name(status_label)]
-            gtk::Label {
+            gtk::Revealer {
+                set_transition_type: gtk::RevealerTransitionType::SlideUp,
+                set_transition_duration: 200,
                 #[watch]
-                set_label: &model.status,
-                #[watch]
-                set_visible: !model.status.is_empty(),
-                set_xalign: 0.0,
-                set_selectable: true,
-                add_css_class: "sm-page-subtitle",
+                set_reveal_child: !model.status.is_empty(),
+
+                #[wrap(Some)]
+                set_child = &gtk::Label {
+                    #[watch]
+                    set_label: &model.status,
+                    set_xalign: 0.0,
+                    set_selectable: true,
+                    set_ellipsize: gtk::pango::EllipsizeMode::End,
+                    add_css_class: "sm-page-subtitle",
+                },
             },
         }
     }
@@ -749,10 +761,6 @@ impl SimpleComponent for Settings {
         let collection_members_box = &members_list_widget;
         let widgets = view_output!();
 
-        widgets
-            .status_label
-            .set_ellipsize(gtk4::pango::EllipsizeMode::End);
-
         ComponentParts { model, widgets }
     }
 
@@ -773,6 +781,7 @@ impl SimpleComponent for Settings {
                     }
                     Err(error) => error,
                 };
+                let _ = sender.output(SettingsOutput::Toast(self.status.clone()));
             }
             SettingsMsg::RemoveProject(id) => {
                 let name = self
@@ -789,6 +798,7 @@ impl SimpleComponent for Settings {
                     }
                     Err(error) => self.status = error,
                 }
+                let _ = sender.output(SettingsOutput::Toast(self.status.clone()));
             }
             SettingsMsg::OpenFolderPicker => {
                 // Parent from the entry's live hierarchy (by click time
@@ -836,6 +846,7 @@ impl SimpleComponent for Settings {
                 self.refresh_projects(sender.input_sender());
                 self.refresh_tasks_projects(sender.input_sender());
                 self.refresh_collections(sender.input_sender());
+                let _ = sender.output(SettingsOutput::Toast(self.status.clone()));
             }
             SettingsMsg::FolderPickFailed(error) => {
                 self.status = error;
@@ -871,6 +882,7 @@ impl SimpleComponent for Settings {
                     }
                     Err(error) => self.status = error,
                 }
+                let _ = sender.output(SettingsOutput::Toast(self.status.clone()));
             }
             SettingsMsg::CreateCollection(name) => match self.source.create_collection(&name) {
                 Ok(()) => {

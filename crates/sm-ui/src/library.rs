@@ -78,9 +78,12 @@ pub enum LibraryMsg {
 
 /// What the Library asks the shell to do. Forwarded in `app.rs` to a
 /// page switch, keeping navigation ownership in the shell.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LibraryOutput {
     GoToSettings,
+    /// Transient confirmation/result shown as an app-level toast
+    /// (in addition to the inspector status line).
+    Toast(String),
 }
 
 /// Pure inspector snapshot for one row (or the empty state). Split out of
@@ -448,7 +451,8 @@ impl Library {
     /// state (captured bytes, chosen project, status) is local to the
     /// dialog closures — the Library model only lends its snap
     /// source, clipboard, project options, and parent window.
-    fn open_snap_dialog(&self) {
+    fn open_snap_dialog(&self, sender: &ComponentSender<Self>) {
+        let output_sender = sender.output_sender().clone();
         fn set_status(label: &gtk4::Label, text: &str) {
             label.set_text(text);
             label.set_visible(!text.is_empty());
@@ -516,6 +520,7 @@ impl Library {
             let status = status.clone();
             let save_button = save_button.clone();
             let captured = Rc::clone(&captured);
+            let output_sender = output_sender.clone();
             capture_button.connect_clicked(move |_| match snap.capture_png() {
                 Ok(bytes) => {
                     match gtk4::gdk::Texture::from_bytes(&gtk4::glib::Bytes::from(&bytes[..])) {
@@ -528,11 +533,16 @@ impl Library {
                             set_status(&status, "Capture ready.");
                         }
                         Err(error) => {
-                            set_status(&status, &format!("Could not display capture: {error}"));
+                            let text = format!("Could not display capture: {error}");
+                            set_status(&status, &text);
+                            output_sender.emit(LibraryOutput::Toast(text));
                         }
                     }
                 }
-                Err(error) => set_status(&status, &error),
+                Err(error) => {
+                    set_status(&status, &error);
+                    output_sender.emit(LibraryOutput::Toast(error));
+                }
             });
         }
 
@@ -557,6 +567,7 @@ impl Library {
             let dropdown = dropdown.clone();
             let status = status.clone();
             let options = options.clone();
+            let output_sender = output_sender.clone();
             save_button.connect_clicked(move |_| {
                 let Some(bytes) = captured.borrow().clone() else {
                     set_status(&status, "No capture yet — capture the screen first.");
@@ -570,19 +581,17 @@ impl Library {
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_secs())
                     .unwrap_or(0);
-                match write_snap(std::path::Path::new(&path), &bytes, unix_secs) {
+                let text = match write_snap(std::path::Path::new(&path), &bytes, unix_secs) {
                     Ok(written) => match clipboard.set_image_png(&bytes) {
-                        Ok(()) => set_status(
-                            &status,
-                            &format!("Saved to {} and copied.", written.display()),
-                        ),
-                        Err(error) => set_status(
-                            &status,
-                            &format!("Saved to {} — copy failed: {error}", written.display()),
-                        ),
+                        Ok(()) => format!("Saved to {} and copied.", written.display()),
+                        Err(error) => {
+                            format!("Saved to {} — copy failed: {error}", written.display())
+                        }
                     },
-                    Err(error) => set_status(&status, &error.to_string()),
-                }
+                    Err(error) => error.to_string(),
+                };
+                set_status(&status, &text);
+                output_sender.emit(LibraryOutput::Toast(text));
             });
         }
 
@@ -592,9 +601,14 @@ impl Library {
         {
             let snap = Arc::clone(&self.snap);
             let status = status.clone();
-            paste_button.connect_clicked(move |_| match snap.paste() {
-                Ok(()) => set_status(&status, "Paste sent to the focused window."),
-                Err(error) => set_status(&status, &error),
+            let output_sender = output_sender.clone();
+            paste_button.connect_clicked(move |_| {
+                let text = match snap.paste() {
+                    Ok(()) => "Paste sent to the focused window.".to_string(),
+                    Err(error) => error,
+                };
+                set_status(&status, &text);
+                output_sender.emit(LibraryOutput::Toast(text));
             });
         }
 
@@ -697,8 +711,8 @@ fn build_list_view(
         let row_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
         row_box.set_margin_start(12);
         row_box.set_margin_end(12);
-        row_box.set_margin_top(6);
-        row_box.set_margin_bottom(6);
+        row_box.set_margin_top(10);
+        row_box.set_margin_bottom(10);
 
         let star = gtk4::Image::from_icon_name("starred-symbolic");
         star.set_visible(false);
@@ -706,13 +720,18 @@ fn build_list_view(
         // Decorative only: the row name/details carry the meaning.
         star.set_accessible_role(gtk4::AccessibleRole::Presentation);
 
-        // Leading icon tile (generic document glyph; decorative —
-        // the texts beside it carry the accessible content).
+        // Leading icon tile (full-colour generic document glyph —
+        // `text-x-generic` exists in Adwaita's scalable set;
+        // decorative — the texts beside it carry the content).
         let tile = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
         tile.add_css_class("sm-icon-tile");
         tile.set_valign(gtk4::Align::Center);
-        let tile_icon = gtk4::Image::from_icon_name("text-x-generic-symbolic");
+        tile.set_halign(gtk4::Align::Center);
+        tile.set_size_request(36, 36);
+        let tile_icon = gtk4::Image::from_icon_name("text-x-generic");
+        tile_icon.set_pixel_size(20);
         tile_icon.set_valign(gtk4::Align::Center);
+        tile_icon.set_halign(gtk4::Align::Center);
         tile_icon.set_accessible_role(gtk4::AccessibleRole::Presentation);
         tile.append(&tile_icon);
 
@@ -796,6 +815,13 @@ fn build_list_view(
         name_label.set_text(&row.name);
         detail_label.set_text(&secondary_text(&row));
         star.set_visible(row.starred);
+        // Selected-row accent (soft bg + left bar via theme class).
+        // GtkListView rebinds on selection change, so this tracks it.
+        if list_item.is_selected() {
+            row_box.add_css_class("sm-row-selected");
+        } else {
+            row_box.remove_css_class("sm-row-selected");
+        }
         if row.archived {
             row_box.add_css_class("sm-archived");
         } else {
@@ -821,7 +847,7 @@ impl SimpleComponent for Library {
         gtk::Box {
             set_orientation: gtk::Orientation::Vertical,
             set_spacing: 12,
-            set_margin_all: 18,
+            set_margin_all: 24,
             set_focusable: true,
 
             gtk::Box {
@@ -947,13 +973,13 @@ impl SimpleComponent for Library {
                     #[wrap(Some)]
                     set_child = &gtk::Box {
                         set_orientation: gtk::Orientation::Vertical,
-                        set_spacing: 10,
+                        set_spacing: 8,
                         set_margin_all: 14,
                         add_css_class: "card",
 
                         gtk::Box {
                             set_orientation: gtk::Orientation::Vertical,
-                            set_spacing: 10,
+                            set_spacing: 8,
                             #[watch]
                             set_visible: model.selected_id.is_some(),
 
@@ -981,8 +1007,14 @@ impl SimpleComponent for Library {
                                 gtk::Box {
                                     set_orientation: gtk::Orientation::Horizontal,
                                     set_spacing: 8,
+                                    gtk::Image {
+                                        set_icon_name: Some("folder-symbolic"),
+                                        set_valign: gtk::Align::Center,
+                                        add_css_class: "sm-metadata-label",
+                                    },
                                     gtk::Label {
                                         set_label: "Project",
+                                        set_size_request: (64, -1),
                                         add_css_class: "sm-metadata-label",
                                     },
                                     gtk::Label {
@@ -996,8 +1028,16 @@ impl SimpleComponent for Library {
                                 gtk::Box {
                                     set_orientation: gtk::Orientation::Horizontal,
                                     set_spacing: 8,
+                                    gtk::Image {
+                                        // No tag glyph in Adwaita; emblem-ok
+                                        // (verified) reads as the version badge.
+                                        set_icon_name: Some("emblem-ok-symbolic"),
+                                        set_valign: gtk::Align::Center,
+                                        add_css_class: "sm-metadata-label",
+                                    },
                                     gtk::Label {
                                         set_label: "Version",
+                                        set_size_request: (64, -1),
                                         add_css_class: "sm-metadata-label",
                                     },
                                     gtk::Label {
@@ -1011,8 +1051,14 @@ impl SimpleComponent for Library {
                                 gtk::Box {
                                     set_orientation: gtk::Orientation::Horizontal,
                                     set_spacing: 8,
+                                    gtk::Image {
+                                        set_icon_name: Some("bookmark-new-symbolic"),
+                                        set_valign: gtk::Align::Center,
+                                        add_css_class: "sm-metadata-label",
+                                    },
                                     gtk::Label {
                                         set_label: "Tags",
+                                        set_size_request: (64, -1),
                                         add_css_class: "sm-metadata-label",
                                     },
                                     gtk::Label {
@@ -1047,7 +1093,8 @@ impl SimpleComponent for Library {
                             gtk::Label {
                                 set_label: "Contents",
                                 set_xalign: 0.0,
-                                add_css_class: "title-4",
+                                add_css_class: "caption",
+                                add_css_class: "sm-page-subtitle",
                             },
                             gtk::ScrolledWindow {
                                 set_max_content_height: 180,
@@ -1232,6 +1279,7 @@ impl SimpleComponent for Library {
             tile
         };
         let empty_icon_widget = gtk4::Image::from_icon_name("folder-open-symbolic");
+        empty_icon_widget.add_css_class("sm-empty-icon");
         empty_icon_widget.set_pixel_size(64);
         empty_icon_widget.set_halign(gtk4::Align::Center);
         empty_icon_widget.set_accessible_role(gtk4::AccessibleRole::Presentation);
@@ -1284,6 +1332,7 @@ impl SimpleComponent for Library {
             LibraryMsg::CopyReference => {
                 if let Some(row) = self.selected_row() {
                     self.copy_status = copy_reference_status(&row, &*self.clipboard);
+                    let _ = sender.output(LibraryOutput::Toast(self.copy_status.clone()));
                 }
             }
             LibraryMsg::GoToSettingsClicked => {
@@ -1296,7 +1345,7 @@ impl SimpleComponent for Library {
                 self.rebuild_store();
                 self.sync_inspector(true);
             }
-            LibraryMsg::OpenSnapDialog => self.open_snap_dialog(),
+            LibraryMsg::OpenSnapDialog => self.open_snap_dialog(&sender),
             LibraryMsg::Refresh => {
                 // Same path as a search rebuild (rows re-read from the
                 // source first): selection restoration and the
