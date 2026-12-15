@@ -28,7 +28,6 @@ pub fn css() -> String {
 .sm-skill-detail { color: alpha(@view_fg_color, 0.55); font-family: monospace; }
 .sm-archived { opacity: 0.55; }
 .sm-done { text-decoration-line: line-through; }
-.sm-sidebar { background-color: @sidebar_bg_color; }
 .sm-icon-tile { background-color: alpha(@accent_color, 0.15); border-radius: 8px; padding: 6px; }
 .sm-nav-selected { background-color: @accent_bg_color; color: @accent_fg_color; transition: background 150ms ease; }
 .sm-pill-selected { background-color: @accent_bg_color; color: @accent_fg_color; transition: background 150ms ease; }
@@ -161,7 +160,6 @@ mod tests {
     fn css_uses_adaptive_named_colors() {
         let css = css();
         for name in [
-            "@sidebar_bg_color",
             "@accent_bg_color",
             "@accent_color",
             "@accent_fg_color",
@@ -180,7 +178,6 @@ mod tests {
             ".sm-skill-detail",
             ".sm-archived",
             ".sm-done",
-            ".sm-sidebar",
             ".sm-icon-tile",
             ".sm-nav-selected",
             ".sm-pill-selected",
@@ -203,7 +200,6 @@ mod tests {
             assert!(css.contains(class), "missing class {class}");
         }
         // Classes reference adaptive named colours, never literals.
-        assert!(css.contains("background-color: @sidebar_bg_color"));
         assert!(css.contains("background-color: @accent_bg_color"));
         assert!(css.contains("color: @accent_fg_color"));
         assert!(css.contains("color: alpha(@view_fg_color, 0.55)"));

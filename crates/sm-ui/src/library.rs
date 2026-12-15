@@ -1862,6 +1862,9 @@ impl SimpleComponent for Library {
                     set_child = &adw::ToolbarView {
                         add_top_bar = &adw::HeaderBar {
                             set_show_title: false,
+                            // Nested pane: never render window controls
+                            // (the shell header owns decorations).
+                            set_decoration_layout: Some(""),
                         },
 
                         #[wrap(Some)]
@@ -2075,6 +2078,7 @@ impl SimpleComponent for Library {
                     set_child = &adw::ToolbarView {
                         add_top_bar = &adw::HeaderBar {
                             set_show_title: false,
+                            set_decoration_layout: Some(""),
                             pack_start = &gtk::Button {
                                 #[watch]
                                 set_visible: model.split_collapsed,
