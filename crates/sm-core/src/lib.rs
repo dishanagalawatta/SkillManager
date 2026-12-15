@@ -14,9 +14,11 @@ pub mod git_sync;
 pub mod packages;
 pub mod parsing;
 pub mod quick_copy;
+pub mod references;
 pub mod refresh;
 pub mod search;
 pub mod tasks;
+pub mod watcher;
 
 pub use app_update::{
     AppUpdateError, ReleaseInfo, check_latest_release, is_newer, parse_latest_release,
@@ -41,6 +43,8 @@ pub use quick_copy::{
     project_label, project_root_for_project, replace_skill_references_in_command,
     skill_base_relative,
 };
+pub use references::referenced_skill_names;
 pub use refresh::{RefreshError, RefreshReport, refresh_all_projects, refresh_project_skills};
 pub use search::{SearchDocument, SearchHit, search_documents, search_skills};
 pub use tasks::{TaskError, new_task, normalize_sorts, toggle_done};
+pub use watcher::{ProjectWatcher, RefreshNotice, WatchError, start_watching};

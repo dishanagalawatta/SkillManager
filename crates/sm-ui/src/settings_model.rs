@@ -84,6 +84,146 @@ pub fn validate_appearance(value: &str) -> Result<(), String> {
     }
 }
 
+/// Rebindable shortcut actions: `(action_key, display_label,
+/// default_trigger)`. Trigger strings are GTK accelerator strings
+/// (`gtk_shortcut_trigger_parse_string` format: `"<Alt>2"`,
+/// `"<Control>f"`, `"F5"`). The Escape clear-search fallback is
+/// deliberately NOT rebindable (it is the cancel key itself).
+pub const SHORTCUT_ACTIONS: [(&str, &str, &str); 7] = [
+    ("library", "Go to Library", "<Alt>2"),
+    ("quickcopy", "Go to QuickCopy", "<Alt>1"),
+    ("updates", "Go to Updates", "<Alt>3"),
+    ("settings", "Go to Settings", "<Alt>4"),
+    ("focus_search", "Focus search", "<Control>f"),
+    ("refresh_library", "Refresh library", "F5"),
+    ("cycle_theme", "Cycle theme", "<Control>t"),
+];
+
+/// Default trigger for an action key, if the key is known. Pure.
+pub fn default_shortcut(action: &str) -> Option<&'static str> {
+    SHORTCUT_ACTIONS
+        .iter()
+        .find(|(key, _, _)| *key == action)
+        .map(|(_, _, trigger)| *trigger)
+}
+
+/// Validate a shortcut assignment (known action + non-empty trigger).
+/// Parseability against GTK is checked by the shell at startup
+/// (invalid stored triggers fall back to the default there). Pure.
+pub fn validate_shortcut_assignment(action: &str, trigger: &str) -> Result<(), String> {
+    if default_shortcut(action).is_none() {
+        return Err(format!("unknown shortcut action: {action}"));
+    }
+    if trigger.trim().is_empty() {
+        return Err("shortcut trigger must not be empty".to_string());
+    }
+    Ok(())
+}
+
+/// Human label for a stored trigger string (`"<Alt>2"` -> `"Alt+2"`,
+/// `"<Control>f"` -> `"Ctrl+F"`, `"F5"` -> `"F5"`). Unknown shapes
+/// pass through verbatim. Pure.
+pub fn shortcut_label(trigger: &str) -> String {
+    let mut mods: Vec<&str> = Vec::new();
+    let mut rest = trigger.trim();
+    while let Some(end) = rest.strip_prefix('<').and_then(|r| r.find('>')) {
+        let modifier = &rest[1..1 + end];
+        mods.push(match modifier {
+            "Control" => "Ctrl",
+            other => other,
+        });
+        rest = &rest[2 + end..];
+    }
+    let name = match rest {
+        "Prior" => "PageUp",
+        "Next" => "PageDown",
+        "space" => "Space",
+        single if single.len() == 1 => {
+            return {
+                let upper = single.to_ascii_uppercase();
+                if mods.is_empty() {
+                    upper
+                } else {
+                    format!("{}+{upper}", mods.join("+"))
+                }
+            };
+        }
+        other => other,
+    };
+    if mods.is_empty() {
+        name.to_string()
+    } else {
+        format!("{}+{name}", mods.join("+"))
+    }
+}
+
+/// Allowed accent values (persisted under `accent`): `system`
+/// (default) plus the GNOME accent names. Pure list.
+pub const ACCENT_NAMES: [&str; 10] = [
+    "system", "blue", "teal", "green", "yellow", "orange", "pink", "purple", "red", "slate",
+];
+
+/// Validate an accent value against [`ACCENT_NAMES`]. Pure.
+pub fn validate_accent(value: &str) -> Result<(), String> {
+    if ACCENT_NAMES.contains(&value) {
+        Ok(())
+    } else {
+        Err(format!("invalid accent: {value}"))
+    }
+}
+
+/// Dropdown index for an accent value (unknown -> 0 = System). Pure.
+pub fn accent_index(value: &str) -> u32 {
+    ACCENT_NAMES
+        .iter()
+        .position(|name| *name == value)
+        .map_or(0, |index| index as u32)
+}
+
+/// GtkSettings `gtk-font-name` value for a family (size fixed at 11,
+/// the platform default). Pure.
+pub fn font_name_value(family: &str) -> String {
+    format!("{} 11", family.trim())
+}
+
+/// Last `max` lines of `text`, joined with `\n` (no trailing-empty
+/// artefact). Pure.
+pub fn last_lines(text: &str, max: usize) -> String {
+    if max == 0 {
+        return String::new();
+    }
+    let lines: Vec<&str> = text.lines().collect();
+    let start = lines.len().saturating_sub(max);
+    lines[start..].join("\n")
+}
+
+/// Full diagnostics report bundle: header (app version + OS/arch),
+/// the diagnostics text, and the recent-log tail (capped at 50
+/// lines; `(no log file found)` when empty). Pure.
+pub fn build_report(info: &DiagnosticsInfo, log_tail: &str) -> String {
+    let tail = last_lines(log_tail, 50);
+    let tail = if tail.trim().is_empty() {
+        "(no log file found)".to_string()
+    } else {
+        tail
+    };
+    format!(
+        "SkillManager report\n\
+         Version: {}\n\
+         OS: {}\n\
+         Arch: {}\n\
+         \n\
+         {}\n\
+         \n\
+         --- recent log ---\n\
+         {tail}",
+        app_version_string(),
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        diagnostics_text(info),
+    )
+}
+
 /// Snapshot of store/health facts for the Settings Diagnostics group.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiagnosticsInfo {
@@ -184,6 +324,34 @@ pub trait SettingsSource {
     /// Health snapshot for the Diagnostics group.
     fn diagnostics(&self) -> DiagnosticsInfo;
 
+    /// Persisted trigger for `action` (stored value, else the
+    /// default from [`SHORTCUT_ACTIONS`]; unknown action -> empty).
+    fn shortcut(&self, action: &str) -> String;
+
+    /// Persist a trigger for `action` (validated: known action,
+    /// non-empty trigger).
+    fn set_shortcut(&mut self, action: &str, trigger: &str) -> Result<(), String>;
+
+    /// Restore every action's default trigger.
+    fn reset_shortcuts(&mut self);
+
+    /// Persisted accent: `system` (default) or a name from
+    /// [`ACCENT_NAMES`].
+    fn accent(&self) -> String;
+
+    /// Persist an accent value (validated).
+    fn set_accent(&mut self, value: &str) -> Result<(), String>;
+
+    /// Persisted UI font family (empty = platform default).
+    fn font_family(&self) -> String;
+
+    /// Persist a font family (empty resets to the platform default).
+    fn set_font_family(&mut self, family: &str) -> Result<(), String>;
+
+    /// Full diagnostics report bundle (see [`build_report`]),
+    /// including the recent file-log tail when available.
+    fn report_text(&self) -> String;
+
     /// All collections, in display order (sorted by name).
     fn collections(&self) -> Vec<crate::library_model::CollectionRow>;
 
@@ -233,6 +401,9 @@ pub struct InMemorySettingsSource {
     window_height: Option<i32>,
     window_maximized: bool,
     last_page: Option<String>,
+    shortcuts: std::collections::BTreeMap<String, String>,
+    accent: String,
+    font_family: String,
     /// Scripted update-check result for `check_for_update` (demo).
     update_check: Result<Option<String>, String>,
 }
@@ -254,6 +425,9 @@ impl InMemorySettingsSource {
             window_height: None,
             window_maximized: false,
             last_page: None,
+            shortcuts: std::collections::BTreeMap::new(),
+            accent: "system".to_string(),
+            font_family: String::new(),
             update_check: Ok(None),
         }
     }
@@ -451,6 +625,50 @@ impl SettingsSource for InMemorySettingsSource {
             portal_available: self.portal_available,
             db_path: "/home/tester/.local/share/skill-manager/skill-manager.db".to_string(),
         }
+    }
+
+    fn shortcut(&self, action: &str) -> String {
+        match self.shortcuts.get(action) {
+            Some(stored) if !stored.trim().is_empty() => stored.clone(),
+            _ => default_shortcut(action).unwrap_or_default().to_string(),
+        }
+    }
+
+    fn set_shortcut(&mut self, action: &str, trigger: &str) -> Result<(), String> {
+        validate_shortcut_assignment(action, trigger)?;
+        self.shortcuts
+            .insert(action.to_string(), trigger.trim().to_string());
+        Ok(())
+    }
+
+    fn reset_shortcuts(&mut self) {
+        self.shortcuts.clear();
+    }
+
+    fn accent(&self) -> String {
+        self.accent.clone()
+    }
+
+    fn set_accent(&mut self, value: &str) -> Result<(), String> {
+        validate_accent(value)?;
+        self.accent = value.to_string();
+        Ok(())
+    }
+
+    fn font_family(&self) -> String {
+        self.font_family.clone()
+    }
+
+    fn set_font_family(&mut self, family: &str) -> Result<(), String> {
+        self.font_family = family.trim().to_string();
+        Ok(())
+    }
+
+    fn report_text(&self) -> String {
+        build_report(
+            &self.diagnostics(),
+            "2026-12-15T00:00:00Z  INFO demo log line\n",
+        )
     }
 }
 
@@ -707,5 +925,126 @@ mod tests {
         assert_eq!(source.check_for_update(), Ok(Some("v9.9.9".to_string())));
         source.set_update_check(Err("offline".to_string()));
         assert_eq!(source.check_for_update(), Err("offline".to_string()));
+    }
+
+    #[test]
+    fn shortcut_defaults_map_matches_legacy_bindings() {
+        assert_eq!(default_shortcut("library"), Some("<Alt>2"));
+        assert_eq!(default_shortcut("quickcopy"), Some("<Alt>1"));
+        assert_eq!(default_shortcut("updates"), Some("<Alt>3"));
+        assert_eq!(default_shortcut("settings"), Some("<Alt>4"));
+        assert_eq!(default_shortcut("focus_search"), Some("<Control>f"));
+        assert_eq!(default_shortcut("refresh_library"), Some("F5"));
+        assert_eq!(default_shortcut("cycle_theme"), Some("<Control>t"));
+        assert_eq!(default_shortcut("nope"), None);
+        assert_eq!(SHORTCUT_ACTIONS.len(), 7);
+        // Keys unique (the store keys off them).
+        let mut keys: Vec<&str> = SHORTCUT_ACTIONS.iter().map(|(k, _, _)| *k).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(keys.len(), SHORTCUT_ACTIONS.len());
+    }
+
+    #[test]
+    fn shortcut_label_prettifies_triggers() {
+        assert_eq!(shortcut_label("<Alt>2"), "Alt+2");
+        assert_eq!(shortcut_label("<Control>f"), "Ctrl+F");
+        assert_eq!(shortcut_label("<Control><Shift>t"), "Ctrl+Shift+T");
+        assert_eq!(shortcut_label("<Super>q"), "Super+Q");
+        assert_eq!(shortcut_label("F5"), "F5");
+        assert_eq!(shortcut_label("<Control>Prior"), "Ctrl+PageUp");
+        assert_eq!(shortcut_label("<Control>space"), "Ctrl+Space");
+        assert_eq!(shortcut_label("bogus"), "bogus");
+        assert_eq!(shortcut_label(""), "");
+    }
+
+    #[test]
+    fn accent_validation_and_index() {
+        for name in ACCENT_NAMES {
+            assert!(validate_accent(name).is_ok(), "{name}");
+        }
+        assert!(validate_accent("").is_err());
+        assert!(validate_accent("Blue").is_err());
+        assert!(validate_accent("sepia").is_err());
+        assert_eq!(accent_index("system"), 0);
+        assert_eq!(accent_index("purple"), 7);
+        assert_eq!(accent_index("bogus"), 0);
+    }
+
+    #[test]
+    fn font_name_value_and_build_report_shape() {
+        assert_eq!(font_name_value("Monospace"), "Monospace 11");
+        assert_eq!(font_name_value("  Ubuntu Sans "), "Ubuntu Sans 11");
+
+        let info = DiagnosticsInfo {
+            schema_version: 3,
+            projects: 2,
+            skills: 41,
+            packages: 1,
+            tasks: 5,
+            portal_available: true,
+            db_path: "/db/skill-manager.db".to_string(),
+        };
+        let report = build_report(&info, "line one\nline two\n");
+        assert!(report.starts_with("SkillManager report\nVersion: "));
+        assert!(report.contains("OS: "));
+        assert!(report.contains("Arch: "));
+        assert!(report.contains("Schema version: 3"));
+        assert!(report.contains("--- recent log ---"));
+        assert!(report.contains("line one\nline two"));
+        // No log -> explicit placeholder.
+        let bare = build_report(&info, "");
+        assert!(bare.contains("(no log file found)"));
+        // Tail capped at 50 lines.
+        let long = (0..80)
+            .map(|i| format!("log-{i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let capped = build_report(&info, &long);
+        assert!(capped.contains("log-79"));
+        assert!(
+            !capped.contains("log-29\n"),
+            "older lines must be capped away"
+        );
+        assert_eq!(last_lines("a\nb\nc\n", 2), "b\nc");
+        assert_eq!(last_lines("", 5), "");
+        assert_eq!(last_lines("a\nb", 0), "");
+    }
+
+    #[test]
+    fn in_memory_shortcuts_accent_font_and_report() {
+        let mut source = InMemorySettingsSource::demo();
+        // Defaults before any assignment.
+        assert_eq!(source.shortcut("library"), "<Alt>2");
+        assert_eq!(source.shortcut("unknown-action"), "");
+        assert_eq!(source.accent(), "system");
+        assert_eq!(source.font_family(), "");
+
+        source.set_shortcut("library", "<Super>l").unwrap();
+        assert_eq!(source.shortcut("library"), "<Super>l");
+        assert!(source.set_shortcut("library", "  ").is_err());
+        assert!(source.set_shortcut("bogus", "<Alt>1").is_err());
+        assert_eq!(
+            source.shortcut("library"),
+            "<Super>l",
+            "failed set keeps old"
+        );
+
+        source.reset_shortcuts();
+        assert_eq!(source.shortcut("library"), "<Alt>2");
+
+        source.set_accent("purple").unwrap();
+        assert_eq!(source.accent(), "purple");
+        assert!(source.set_accent("sepia").is_err());
+        assert_eq!(source.accent(), "purple");
+
+        source.set_font_family("  Monospace ").unwrap();
+        assert_eq!(source.font_family(), "Monospace");
+        source.set_font_family("").unwrap();
+        assert_eq!(source.font_family(), "");
+
+        let report = source.report_text();
+        assert!(report.contains("Schema version: 0"));
+        assert!(report.contains("demo log line"));
     }
 }

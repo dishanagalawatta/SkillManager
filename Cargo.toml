@@ -26,6 +26,7 @@ clap = { version = "4", features = ["derive"] }
 dirs = "6"
 rusqlite = { version = "0.37", features = ["bundled"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "process", "fs"] }
+tracing = "0.1"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

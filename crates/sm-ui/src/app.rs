@@ -14,6 +14,7 @@
 //! assistive tech sees one active page, and the stack/pages are focusable
 //! widgets reachable by keyboard.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use gtk4::prelude::*;
@@ -104,6 +105,41 @@ pub enum AppMsg {
     CycleAppearance,
     /// Escape (global fallback): clear Library search when visible.
     ClearSearch,
+    /// Project roots changed (Settings add/remove): rebuild the watcher.
+    WatcherRootsChanged(Vec<PathBuf>),
+    /// Periodic watcher poll (1000ms local timeout).
+    PollWatcher,
+}
+
+/// Watcher bootstrap supplied by the integrator: initial roots to
+/// watch. An empty `roots` means "derive from the configured
+/// projects" (shell reads them via its settings handle at init).
+/// `None` at the AppInit level disables watching entirely.
+#[derive(Debug, Clone, Default)]
+pub struct WatcherInit {
+    pub roots: Vec<PathBuf>,
+}
+
+/// Decide whether a watcher rebuild is needed (roots changed).
+/// Pure — unit-tested.
+pub fn watcher_rebuild_needed(current: &[PathBuf], next: &[PathBuf]) -> bool {
+    current != next
+}
+
+/// Project paths -> watcher roots: drop empties, de-duplicate keeping
+/// first-seen order. Pure — unit-tested.
+pub fn watcher_roots_from_paths<'a>(paths: impl Iterator<Item = &'a str>) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    for path in paths {
+        if path.trim().is_empty() {
+            continue;
+        }
+        let candidate = PathBuf::from(path);
+        if !roots.contains(&candidate) {
+            roots.push(candidate);
+        }
+    }
+    roots
 }
 
 /// Next appearance in the Ctrl+T cycle: system -> dark -> light ->
@@ -147,6 +183,10 @@ pub struct AppInit {
     pub snap: Arc<dyn crate::library_model::SnapSource>,
     pub initial: crate::InitialAction,
     pub clipboard: Arc<dyn sm_domain::ClipboardPort>,
+    /// Filesystem watcher bootstrap (`None` = watching disabled).
+    pub watcher: Option<WatcherInit>,
+    /// Opens/reveals skill files in the desktop file manager.
+    pub opener: Arc<dyn sm_domain::OpenerPort>,
 }
 
 pub struct App {
@@ -171,6 +211,13 @@ pub struct App {
     /// Shell-owned settings handle (window state, appearance, last page).
     window_source: std::rc::Rc<std::cell::RefCell<Box<dyn crate::settings_model::SettingsSource>>>,
     appearance: String,
+    /// Live filesystem watcher + notice receiver (dropped/rebuilt on
+    /// project-root changes).
+    watcher: Option<(
+        sm_core::watcher::ProjectWatcher,
+        std::sync::mpsc::Receiver<sm_core::watcher::RefreshNotice>,
+    )>,
+    watcher_roots: Vec<PathBuf>,
 }
 
 /// Shipped app icon name (installed by the .deb into
@@ -206,26 +253,60 @@ pub fn toast_text(msg: &str) -> String {
     out
 }
 
-/// Install window keyboard shortcuts (old-app defaults): Alt+1..4
-/// page switch (QuickCopy/Library/Updates/Settings — the legacy
-/// order), Ctrl+F search focus, F5 Library refresh, Ctrl+T
-/// appearance cycle, Escape clears Library search (global fallback;
-/// the entry's own stop-search consumes Esc first when focused).
-fn install_shortcuts(root: &gtk4::Window, sender: &relm4::Sender<AppMsg>) {
+/// Apply a persisted UI font family via `GtkSettings`
+/// (`gtk-font-name`, the standard mechanism — verified present in
+/// GTK 4.14). Empty restores the value captured before our first
+/// change (the platform default). No-op without a display.
+pub fn apply_font_family(family: &str) {
+    use std::sync::OnceLock;
+    static DEFAULT_FONT: OnceLock<String> = OnceLock::new();
+    let Some(settings) = gtk4::Settings::default() else {
+        return;
+    };
+    // Capture the platform default BEFORE any change (first call).
+    let captured = DEFAULT_FONT.get_or_init(|| settings.property::<String>("gtk-font-name"));
+    let trimmed = family.trim();
+    if trimmed.is_empty() {
+        settings.set_property("gtk-font-name", captured.as_str());
+    } else {
+        settings.set_property(
+            "gtk-font-name",
+            crate::settings_model::font_name_value(trimmed),
+        );
+    }
+}
+
+/// Install window keyboard shortcuts from the persisted bindings
+/// (`(action_key, stored_trigger, msg)` per rebindable action):
+/// Alt+1..4 page switch (QuickCopy/Library/Updates/Settings — the
+/// legacy order), Ctrl+F search focus, F5 Library refresh, Ctrl+T
+/// appearance cycle. An unparseable stored trigger falls back to
+/// the action's default. Escape (clear Library search) is always
+/// bound and not rebindable; the entry's own stop-search consumes
+/// Esc first when focused.
+fn install_shortcuts(
+    root: &gtk4::Window,
+    sender: &relm4::Sender<AppMsg>,
+    bindings: &[(&'static str, String, AppMsg)],
+) {
     let controller = gtk4::ShortcutController::new();
     controller.set_scope(gtk4::ShortcutScope::Managed);
-    let shortcuts: [(&str, AppMsg); 8] = [
-        ("<Alt>1", AppMsg::SelectPage(Page::QuickCopy)),
-        ("<Alt>2", AppMsg::SelectPage(Page::Library)),
-        ("<Alt>3", AppMsg::SelectPage(Page::Updates)),
-        ("<Alt>4", AppMsg::SelectPage(Page::Settings)),
-        ("<Control>f", AppMsg::FocusSearch),
-        ("F5", AppMsg::RefreshLibrary),
-        ("<Control>t", AppMsg::CycleAppearance),
-        ("Escape", AppMsg::ClearSearch),
-    ];
+    let mut shortcuts: Vec<(String, AppMsg)> = bindings
+        .iter()
+        .map(|(key, stored, msg)| {
+            let resolved = if gtk4::ShortcutTrigger::parse_string(stored).is_some() {
+                stored.clone()
+            } else {
+                crate::settings_model::default_shortcut(key)
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            (resolved, msg.clone())
+        })
+        .collect();
+    shortcuts.push(("Escape".to_string(), AppMsg::ClearSearch));
     for (trigger_str, msg) in shortcuts {
-        let Some(trigger) = gtk4::ShortcutTrigger::parse_string(trigger_str) else {
+        let Some(trigger) = gtk4::ShortcutTrigger::parse_string(&trigger_str) else {
             continue;
         };
         let msg_sender = sender.clone();
@@ -271,6 +352,28 @@ fn schedule_window_save(
 }
 
 impl App {
+    fn show_toast(&self, text: &str) {
+        let toast = adw::Toast::new(&toast_text(text));
+        toast.set_timeout(3);
+        self.toast_overlay.add_toast(toast);
+    }
+
+    /// (Re)start the filesystem watcher with `roots` (dropping the old
+    /// watcher first). Failures toast and continue without watching.
+    fn rebuild_watcher(&mut self, roots: Vec<PathBuf>) {
+        if !watcher_rebuild_needed(&self.watcher_roots, &roots) && self.watcher.is_some() {
+            return;
+        }
+        self.watcher = None;
+        self.watcher_roots = roots.clone();
+        match sm_core::watcher::start_watching(roots) {
+            Ok(pair) => self.watcher = Some(pair),
+            Err(error) => {
+                self.show_toast(&format!("File watching unavailable: {error}"));
+            }
+        }
+    }
+
     /// Single page-switch path (sidebar, shortcuts, outputs):
     /// stack + sidebar sync + last-page persistence + Library
     /// refresh-on-navigate.
@@ -510,6 +613,47 @@ impl SimpleComponent for App {
         > = std::rc::Rc::new(std::cell::RefCell::new(init.window_source));
         let appearance = window_source.borrow().appearance();
         apply_appearance(&appearance);
+        // Persisted accent + font (applied before first frame).
+        crate::theme::apply_accent(&window_source.borrow().accent());
+        apply_font_family(&window_source.borrow().font_family());
+        // Persisted shortcut bindings for the window controller
+        // (invalid stored triggers fall back to defaults there).
+        let shortcut_bindings: Vec<(&'static str, String, AppMsg)> =
+            crate::settings_model::SHORTCUT_ACTIONS
+                .iter()
+                .map(|(key, _, _)| {
+                    let msg = match *key {
+                        "library" => AppMsg::SelectPage(Page::Library),
+                        "quickcopy" => AppMsg::SelectPage(Page::QuickCopy),
+                        "updates" => AppMsg::SelectPage(Page::Updates),
+                        "settings" => AppMsg::SelectPage(Page::Settings),
+                        "focus_search" => AppMsg::FocusSearch,
+                        "refresh_library" => AppMsg::RefreshLibrary,
+                        "cycle_theme" => AppMsg::CycleAppearance,
+                        _ => AppMsg::RefreshLibrary,
+                    };
+                    (*key, window_source.borrow().shortcut(key), msg)
+                })
+                .collect();
+
+        // Filesystem watcher bootstrap: explicit roots win; an empty
+        // list derives roots from the configured projects. Start
+        // failures are stashed and toasted once widgets exist below.
+        let (initial_watcher, initial_watcher_roots, watcher_error) = match &init.watcher {
+            None => (None, Vec::new(), None),
+            Some(watcher_init) => {
+                let roots = if watcher_init.roots.is_empty() {
+                    let projects = window_source.borrow().projects();
+                    watcher_roots_from_paths(projects.iter().map(|p| p.path.as_str()))
+                } else {
+                    watcher_init.roots.clone()
+                };
+                match sm_core::watcher::start_watching(roots.clone()) {
+                    Ok(pair) => (Some(pair), roots, None),
+                    Err(error) => (None, roots, Some(error.to_string())),
+                }
+            }
+        };
 
         // Initial page: explicit InitialAction (except Library, the
         // normal-launch default) overrides the persisted last page.
@@ -536,6 +680,7 @@ impl SimpleComponent for App {
                 source: init.source,
                 clipboard: Arc::clone(&init.clipboard),
                 snap: Arc::clone(&init.snap),
+                opener: Arc::clone(&init.opener),
             })
             .forward(sender.input_sender(), |output| match output {
                 crate::library::LibraryOutput::GoToSettings => AppMsg::SelectPage(Page::Settings),
@@ -559,6 +704,9 @@ impl SimpleComponent for App {
             })
             .forward(sender.input_sender(), |output| match output {
                 crate::settings::SettingsOutput::Toast(text) => AppMsg::ShowToast(text),
+                crate::settings::SettingsOutput::ProjectsChanged(roots) => {
+                    AppMsg::WatcherRootsChanged(roots)
+                }
             });
 
         let updates = crate::updates::Updates::builder()
@@ -614,6 +762,8 @@ impl SimpleComponent for App {
             nav_buttons: Vec::new(),
             window_source: std::rc::Rc::clone(&window_source),
             appearance,
+            watcher: initial_watcher,
+            watcher_roots: initial_watcher_roots,
         };
 
         let brand_block = &brand_block_widget;
@@ -678,7 +828,21 @@ impl SimpleComponent for App {
                 root.maximize();
             }
         }
-        install_shortcuts(&root_window, sender.input_sender());
+        install_shortcuts(&root_window, sender.input_sender(), &shortcut_bindings);
+
+        // Watcher startup failure (if any) + notice polling: 1s local
+        // timeout for the model's lifetime (intentionally never
+        // removed — the source lives as long as the app).
+        if let Some(error) = &watcher_error {
+            model.show_toast(&format!("File watching unavailable: {error}"));
+        }
+        if model.watcher.is_some() {
+            let poll_sender = sender.input_sender().clone();
+            gtk4::glib::timeout_add_local(std::time::Duration::from_millis(1000), move || {
+                poll_sender.emit(AppMsg::PollWatcher);
+                gtk4::glib::ControlFlow::Continue
+            });
+        }
         {
             let pending: std::rc::Rc<std::cell::RefCell<Option<gtk4::glib::SourceId>>> =
                 std::rc::Rc::new(std::cell::RefCell::new(None));
@@ -714,10 +878,35 @@ impl SimpleComponent for App {
     fn update(&mut self, msg: Self::Input, _sender: ComponentSender<Self>) {
         match msg {
             AppMsg::SelectPage(page) => self.select_page(page),
-            AppMsg::ShowToast(text) => {
-                let toast = adw::Toast::new(&toast_text(&text));
-                toast.set_timeout(3);
-                self.toast_overlay.add_toast(toast);
+            AppMsg::ShowToast(text) => self.show_toast(&text),
+            AppMsg::WatcherRootsChanged(roots) => {
+                self.rebuild_watcher(roots);
+            }
+            AppMsg::PollWatcher => {
+                // Drain every pending notice, then one refresh+toast.
+                let mut noticed = false;
+                let mut disconnected = false;
+                if let Some((_watcher, receiver)) = &self.watcher {
+                    loop {
+                        match receiver.try_recv() {
+                            Ok(_notice) => noticed = true,
+                            Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                                disconnected = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if disconnected {
+                    self.watcher = None;
+                    self.watcher_roots.clear();
+                } else if noticed {
+                    self.library
+                        .sender()
+                        .emit(crate::library::LibraryMsg::Refresh);
+                    self.show_toast("Library updated");
+                }
             }
             AppMsg::FocusSearch => {
                 self.select_page(Page::Library);
@@ -764,6 +953,39 @@ mod tests {
         assert_eq!(appearance_next("light"), "system");
         assert_eq!(appearance_next("bogus"), "system");
         assert_eq!(appearance_next(""), "system");
+    }
+
+    #[test]
+    fn watcher_helpers_rebuild_decision_and_roots() {
+        let a = PathBuf::from("/a");
+        let b = PathBuf::from("/b");
+        assert!(!watcher_rebuild_needed(&[], &[]));
+        assert!(!watcher_rebuild_needed(
+            std::slice::from_ref(&a),
+            std::slice::from_ref(&a)
+        ));
+        assert!(watcher_rebuild_needed(
+            std::slice::from_ref(&a),
+            std::slice::from_ref(&b)
+        ));
+        assert!(watcher_rebuild_needed(&[], std::slice::from_ref(&a)));
+        assert!(watcher_rebuild_needed(&[a.clone(), b.clone()], &[b, a]));
+
+        assert_eq!(
+            watcher_roots_from_paths(
+                [
+                    "/x".to_string(),
+                    "/y".to_string(),
+                    "/x".to_string(),
+                    "".to_string(),
+                    "  ".to_string()
+                ]
+                .iter()
+                .map(|s| s.as_str())
+            ),
+            [PathBuf::from("/x"), PathBuf::from("/y")]
+        );
+        assert!(watcher_roots_from_paths(std::iter::empty::<&str>()).is_empty());
     }
 
     #[test]

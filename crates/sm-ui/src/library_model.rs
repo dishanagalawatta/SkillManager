@@ -10,9 +10,10 @@
 //! Everything in this module is pure data/logic (no GTK objects), so it is
 //! fully unit-testable headless.
 
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use sm_domain::{ClipboardPort, Collection, DomainError, DomainResult};
+use sm_domain::{ClipboardPort, Collection, DomainError, DomainResult, OpenerPort};
 
 /// One row of the Library list / inspector.
 ///
@@ -121,6 +122,11 @@ pub trait LibrarySource {
     /// the skill file's markdown body with frontmatter stripped and
     /// truncated (see [`preview_body`]). `None` when unknown/unreadable.
     fn skill_body(&self, id: &str) -> Option<String>;
+
+    /// Skill names referenced inside `id`'s file content (see
+    /// `sm_core::references::referenced_skill_names`), in first-seen
+    /// order. Unknown/unreadable ids yield an empty list.
+    fn references_for(&self, id: &str) -> Vec<String>;
 
     /// All collections, in dropdown display order (sorted by name).
     fn collections(&self) -> Vec<CollectionRow>;
@@ -329,6 +335,27 @@ pub fn secondary_text(row: &LibraryRow) -> String {
     }
 }
 
+/// Batch-bar star state: `true` only when every given row is starred
+/// (the empty set is never "all starred"). Pure.
+pub fn batch_star_state(rows: &[LibraryRow]) -> bool {
+    !rows.is_empty() && rows.iter().all(|row| row.starred)
+}
+
+/// Batch-bar selection count line. Pure.
+pub fn batch_count_text(count: usize) -> String {
+    match count {
+        0 => "No skills selected".to_string(),
+        1 => "1 skill selected".to_string(),
+        n => format!("{n} skills selected"),
+    }
+}
+
+/// Whether the multi-select batch bar should show: only for a genuine
+/// multi-selection (single-select behaviour is unchanged). Pure.
+pub fn batch_bar_visible(count: usize) -> bool {
+    count > 1
+}
+
 /// DEMO ONLY — in-memory [`LibrarySource`] fake for lane 04b.
 ///
 /// Seeded with realistic demo rows (starred/archived mix) so the real
@@ -338,6 +365,8 @@ pub fn secondary_text(row: &LibraryRow) -> String {
 pub struct InMemoryLibrarySource {
     rows: Vec<LibraryRow>,
     bodies: std::collections::BTreeMap<String, String>,
+    /// Seeded reference lists by row id (demo/test affordance).
+    references: std::collections::BTreeMap<String, Vec<String>>,
     collections: Vec<CollectionRow>,
     /// Demo membership by collection id -> project *names* (the fake
     /// rows carry names, not project ids — see `demo()`).
@@ -350,10 +379,16 @@ impl InMemoryLibrarySource {
         Self {
             rows,
             bodies: std::collections::BTreeMap::new(),
+            references: std::collections::BTreeMap::new(),
             collections: Vec::new(),
             collection_project_names: std::collections::BTreeMap::new(),
             collection_filter: None,
         }
+    }
+
+    /// Seed the reference list returned for `id` (test/dev affordance).
+    pub fn set_references_for(&mut self, id: &str, references: Vec<String>) {
+        self.references.insert(id.to_string(), references);
     }
 
     /// The demo seed set used by the running app until the integrator step.
@@ -371,6 +406,17 @@ impl InMemoryLibrarySource {
                 ),
             );
         }
+        source.references.insert(
+            "pdf-processing".to_string(),
+            vec![
+                "web-research".to_string(),
+                "documentation-writing".to_string(),
+            ],
+        );
+        source.references.insert(
+            "code-review".to_string(),
+            vec!["commit-messages".to_string()],
+        );
         source.collections = vec![CollectionRow::new("demo-favourites", "Favourites")];
         source
             .collection_project_names
@@ -420,6 +466,10 @@ impl LibrarySource for InMemoryLibrarySource {
 
     fn skill_body(&self, id: &str) -> Option<String> {
         self.bodies.get(id).cloned()
+    }
+
+    fn references_for(&self, id: &str) -> Vec<String> {
+        self.references.get(id).cloned().unwrap_or_default()
     }
 
     fn collections(&self) -> Vec<CollectionRow> {
@@ -501,6 +551,65 @@ impl ClipboardPort for FakeClipboard {
         Err(DomainError::PlatformUnavailable(
             "FakeClipboard does not support images".to_string(),
         ))
+    }
+}
+
+/// Recording [`OpenerPort`] fake for tests (never spawns `xdg-open`).
+/// Successful calls are captured in order; `failing` scripts every
+/// call to fail with the given message (surfaced via `Display`).
+#[derive(Debug, Default)]
+pub struct FakeOpener {
+    revealed: Mutex<Vec<PathBuf>>,
+    opened: Mutex<Vec<PathBuf>>,
+    fail_with: Option<String>,
+}
+
+impl FakeOpener {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A fake whose every call fails with `message`.
+    pub fn failing(message: &str) -> Self {
+        Self {
+            fail_with: Some(message.to_string()),
+            ..Self::default()
+        }
+    }
+
+    pub fn revealed(&self) -> Vec<PathBuf> {
+        self.revealed
+            .lock()
+            .expect("FakeOpener mutex poisoned")
+            .clone()
+    }
+
+    pub fn opened(&self) -> Vec<PathBuf> {
+        self.opened
+            .lock()
+            .expect("FakeOpener mutex poisoned")
+            .clone()
+    }
+
+    fn record(&self, paths: &Mutex<Vec<PathBuf>>, path: &Path) -> DomainResult<()> {
+        if let Some(message) = &self.fail_with {
+            return Err(DomainError::PlatformUnavailable(message.clone()));
+        }
+        paths
+            .lock()
+            .expect("FakeOpener mutex poisoned")
+            .push(path.to_path_buf());
+        Ok(())
+    }
+}
+
+impl OpenerPort for FakeOpener {
+    fn open_path(&self, path: &Path) -> DomainResult<()> {
+        self.record(&self.opened, path)
+    }
+
+    fn reveal(&self, path: &Path) -> DomainResult<()> {
+        self.record(&self.revealed, path)
     }
 }
 
@@ -586,6 +695,87 @@ pub fn snap_path(project_path: &std::path::Path, unix_secs: u64) -> std::path::P
         .join(".skillmanager")
         .join("snaps")
         .join(format!("snap-{unix_secs}.png"))
+}
+
+/// Clamp a crop rectangle into image bounds: size clamped to
+/// `[1, image]`, origin clamped so the rect stays inside. Degenerate
+/// image dims (<= 0) yield `(0, 0, 1, 1)`. Pure.
+pub fn clamp_crop(img_w: i32, img_h: i32, x: i32, y: i32, w: i32, h: i32) -> (i32, i32, i32, i32) {
+    if img_w <= 0 || img_h <= 0 {
+        return (0, 0, 1, 1);
+    }
+    let w = w.clamp(1, img_w);
+    let h = h.clamp(1, img_h);
+    let x = x.clamp(0, img_w - w);
+    let y = y.clamp(0, img_h - h);
+    (x, y, w, h)
+}
+
+/// Decode PNG bytes, crop to `crop` (clamped via [`clamp_crop`]),
+/// and re-encode as PNG. Pure (in-memory; `image` crate).
+pub fn crop_image(bytes: &[u8], crop: (i32, i32, i32, i32)) -> Result<Vec<u8>, String> {
+    let img = image::load_from_memory(bytes).map_err(|e| format!("could not decode image: {e}"))?;
+    let (x, y, w, h) = clamp_crop(
+        img.width() as i32,
+        img.height() as i32,
+        crop.0,
+        crop.1,
+        crop.2,
+        crop.3,
+    );
+    let cropped = img.crop_imm(
+        x.max(0) as u32,
+        y.max(0) as u32,
+        w.max(1) as u32,
+        h.max(1) as u32,
+    );
+    encode_png(&cropped)
+}
+
+/// Apply black-fill redactions to PNG bytes: each rect `(x, y, w, h)`
+/// in pixels is clamped into bounds and filled opaque black.
+/// Pure (in-memory; `image` crate).
+pub fn apply_redactions(bytes: &[u8], rects: &[(i32, i32, i32, i32)]) -> Result<Vec<u8>, String> {
+    let img = image::load_from_memory(bytes)
+        .map_err(|e| format!("could not decode image: {e}"))?
+        .to_rgba8();
+    let (img_w, img_h) = (img.width() as i32, img.height() as i32);
+    let mut out = img;
+    for &(x, y, w, h) in rects {
+        let (cx, cy, cw, ch) = clamp_crop(img_w, img_h, x, y, w, h);
+        for py in cy.max(0)..(cy + ch.max(1)) {
+            for px in cx.max(0)..(cx + cw.max(1)) {
+                out.put_pixel(px as u32, py as u32, image::Rgba([0, 0, 0, 255]));
+            }
+        }
+    }
+    encode_png(&image::DynamicImage::ImageRgba8(out))
+}
+
+fn encode_png(img: &image::DynamicImage) -> Result<Vec<u8>, String> {
+    let mut encoded: Vec<u8> = Vec::new();
+    img.write_to(
+        &mut std::io::Cursor::new(&mut encoded),
+        image::ImageFormat::Png,
+    )
+    .map_err(|e| format!("could not encode image: {e}"))?;
+    Ok(encoded)
+}
+
+/// Convert a fractional rect (0..1 of image dims) to pixel
+/// `(x, y, w, h)` for an image of `img_w × img_h`, clamped into
+/// bounds with a 1px minimum size. Pure.
+pub fn fraction_rect_to_px(
+    rect: (f64, f64, f64, f64),
+    img_w: i32,
+    img_h: i32,
+) -> (i32, i32, i32, i32) {
+    let (fx, fy, fw, fh) = rect;
+    let x = (fx * img_w as f64).round() as i32;
+    let y = (fy * img_h as f64).round() as i32;
+    let w = (fw * img_w as f64).round() as i32;
+    let h = (fh * img_h as f64).round() as i32;
+    clamp_crop(img_w, img_h, x, y, w, h)
 }
 
 /// Write `bytes` as a snap under `project_path` (creating
@@ -1205,5 +1395,122 @@ mod tests {
         assert_eq!(grouped[2].name, "Engineering");
         assert_eq!(grouped[5].name, "Uncategorised");
         assert!(grouped_rows(&[]).is_empty());
+    }
+
+    #[test]
+    fn batch_helpers_star_state_count_and_visibility() {
+        let rows = filter_fixture(); // a starred, b plain, c/d plain
+        assert!(!batch_star_state(&[]));
+        assert!(!batch_star_state(&rows));
+        assert!(batch_star_state(&rows[..1]));
+        assert!(!batch_star_state(&rows[1..2]));
+        assert_eq!(batch_count_text(0), "No skills selected");
+        assert_eq!(batch_count_text(1), "1 skill selected");
+        assert_eq!(batch_count_text(7), "7 skills selected");
+        assert!(!batch_bar_visible(0));
+        assert!(!batch_bar_visible(1));
+        assert!(batch_bar_visible(2));
+    }
+
+    #[test]
+    fn fake_references_via_source_trait() {
+        let mut source = InMemoryLibrarySource::new(filter_fixture());
+        assert!(source.references_for("a").is_empty());
+        source.set_references_for("a", vec!["beta-skill".to_string()]);
+        assert_eq!(source.references_for("a"), ["beta-skill"]);
+        assert!(source.references_for("missing").is_empty());
+        // Demo seed carries references for the screenshot/demo rows.
+        let demo = InMemoryLibrarySource::demo();
+        assert_eq!(
+            demo.references_for("pdf-processing"),
+            ["web-research", "documentation-writing"]
+        );
+    }
+
+    fn synthetic_png(width: u32, height: u32) -> Vec<u8> {
+        let mut img = image::RgbaImage::new(width, height);
+        for (x, y, pixel) in img.enumerate_pixels_mut() {
+            *pixel = image::Rgba([(x * 20) as u8, (y * 30) as u8, 128, 255]);
+        }
+        let mut bytes: Vec<u8> = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        bytes
+    }
+
+    #[test]
+    fn clamp_crop_bounds_and_minimums() {
+        assert_eq!(clamp_crop(100, 50, 10, 5, 40, 20), (10, 5, 40, 20));
+        // Oversize clamps to full frame, origin to 0.
+        assert_eq!(clamp_crop(100, 50, 10, 5, 999, 999), (0, 0, 100, 50));
+        // Origin past the edge slides back so the rect fits.
+        assert_eq!(clamp_crop(100, 50, 90, 45, 40, 20), (60, 30, 40, 20));
+        // Negative origin + zero size -> 1px minimum at 0.
+        assert_eq!(clamp_crop(100, 50, -5, -1, 0, 0), (0, 0, 1, 1));
+        assert_eq!(clamp_crop(0, 0, 5, 5, 5, 5), (0, 0, 1, 1));
+    }
+
+    #[test]
+    fn crop_and_redact_on_synthetic_image() {
+        let png = synthetic_png(8, 4);
+
+        let cropped = crop_image(&png, (2, 1, 4, 2)).unwrap();
+        let decoded = image::load_from_memory(&cropped).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (4, 2));
+        // Top-left pixel is the source pixel at (2, 1): r=40, g=30.
+        let px = decoded.to_rgba8().get_pixel(0, 0).0;
+        assert_eq!(px, [40, 30, 128, 255]);
+
+        // Out-of-bounds crop clamps instead of failing.
+        let clamped = crop_image(&png, (100, 100, 100, 100)).unwrap();
+        let decoded = image::load_from_memory(&clamped).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (8, 4));
+
+        // Redaction: inside rect black, outside unchanged.
+        let redacted = apply_redactions(&png, &[(2, 1, 3, 2)]).unwrap();
+        let decoded = image::load_from_memory(&redacted).unwrap().to_rgba8();
+        assert_eq!(decoded.get_pixel(2, 1).0, [0, 0, 0, 255]);
+        assert_eq!(decoded.get_pixel(4, 2).0, [0, 0, 0, 255]);
+        assert_eq!(
+            decoded.get_pixel(5, 1).0,
+            [100, 30, 128, 255],
+            "outside rect unchanged"
+        );
+        assert_eq!(decoded.get_pixel(0, 0).0, [0, 0, 128, 255]);
+
+        // Empty rect list round-trips dimensions; garbage input errors.
+        let untouched = apply_redactions(&png, &[]).unwrap();
+        let decoded = image::load_from_memory(&untouched).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (8, 4));
+        assert!(crop_image(b"not a png", (0, 0, 1, 1)).is_err());
+        assert!(apply_redactions(b"junk", &[(0, 0, 1, 1)]).is_err());
+
+        // Fraction -> pixel conversion clamps into bounds.
+        assert_eq!(
+            fraction_rect_to_px((0.25, 0.25, 0.5, 0.5), 8, 4),
+            (2, 1, 4, 2)
+        );
+        assert_eq!(
+            fraction_rect_to_px((0.9, 0.9, 0.5, 0.5), 8, 4),
+            (4, 2, 4, 2)
+        );
+    }
+
+    #[test]
+    fn fake_opener_records_and_scripts_errors() {
+        let opener = FakeOpener::new();
+        opener.reveal(Path::new("/x/y/SKILL.md")).unwrap();
+        opener.open_path(Path::new("/x/y")).unwrap();
+        assert_eq!(opener.revealed(), [PathBuf::from("/x/y/SKILL.md")]);
+        assert_eq!(opener.opened(), [PathBuf::from("/x/y")]);
+
+        let failing = FakeOpener::failing("xdg-open not found");
+        let error = failing.reveal(Path::new("/x")).unwrap_err();
+        assert!(error.to_string().contains("xdg-open not found"), "{error}");
+        assert!(failing.revealed().is_empty());
     }
 }

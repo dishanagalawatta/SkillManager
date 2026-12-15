@@ -22,6 +22,7 @@ use sm_core::formats::ClientKind;
 use crate::commands_model::{CommandRow, CommandsSource};
 use crate::quick_copy_model::{
     QuickCopySource, QuickProjectRow, QuickSkillRow, client_logo, copy_status_for, reference_for,
+    sync_overview_headline, sync_overview_text,
 };
 
 /// Decoded logo texture for a client, cached per client (embedded
@@ -112,6 +113,8 @@ pub enum QuickCopyMsg {
     DeployModeChanged(bool),
     DeployCheckClicked,
     DeployClicked,
+    /// "Check all projects" — repo-wide sync overview.
+    CheckAllClicked,
 }
 
 pub struct QuickCopy {
@@ -122,6 +125,8 @@ pub struct QuickCopy {
     skills: Vec<QuickSkillRow>,
     client: ClientKind,
     status: String,
+    /// Repo-wide sync overview text (empty = hidden).
+    sync_overview: String,
     /// Kept so project changes can rebuild the rows in place.
     skills_list: gtk4::ListBox,
     /// Format pill handles by kind (for the selected-accent class).
@@ -474,6 +479,31 @@ impl SimpleComponent for QuickCopy {
                         sender.input(QuickCopyMsg::DeployClicked);
                     },
                 },
+                gtk::Button {
+                    set_label: "Check all projects",
+                    set_tooltip_text: Some("Summarise sync status for every project"),
+                    connect_clicked[sender] => move |_| {
+                        sender.input(QuickCopyMsg::CheckAllClicked);
+                    },
+                },
+            },
+
+            gtk::Revealer {
+                set_transition_type: gtk::RevealerTransitionType::SlideUp,
+                set_transition_duration: 200,
+                #[watch]
+                set_reveal_child: !model.sync_overview.is_empty(),
+
+                #[wrap(Some)]
+                set_child = &gtk::Label {
+                    #[watch]
+                    set_label: &model.sync_overview,
+                    set_xalign: 0.0,
+                    set_wrap: true,
+                    set_justify: gtk::Justification::Left,
+                    set_selectable: true,
+                    add_css_class: "sm-page-subtitle",
+                },
             },
 
             gtk::Revealer {
@@ -702,6 +732,7 @@ impl SimpleComponent for QuickCopy {
             skills,
             client: ClientKind::ClaudeCode,
             status: String::new(),
+            sync_overview: String::new(),
             skills_list: skills_box_widget.clone(),
             pills,
             selected_skill_idx: 0,
@@ -743,6 +774,7 @@ impl SimpleComponent for QuickCopy {
                 self.skills = self.skills_for_project(index as usize);
                 self.selected_skill_idx = 0;
                 self.status.clear();
+                self.sync_overview.clear();
                 fill_skills_list(&self.skills_list, &self.skills, sender.input_sender());
             }
             QuickCopyMsg::ClientSelected(client) => {
@@ -835,6 +867,7 @@ impl SimpleComponent for QuickCopy {
                 self.deploy_symlink = symlink;
             }
             QuickCopyMsg::DeployCheckClicked => {
+                self.sync_overview.clear();
                 let skill_id = self
                     .all_skills
                     .get(self.selected_deploy_skill)
@@ -854,6 +887,7 @@ impl SimpleComponent for QuickCopy {
                 }
             }
             QuickCopyMsg::DeployClicked => {
+                self.sync_overview.clear();
                 let skill_id = self
                     .all_skills
                     .get(self.selected_deploy_skill)
@@ -875,6 +909,12 @@ impl SimpleComponent for QuickCopy {
                     }
                     _ => self.status = "Nothing to deploy yet.".to_string(),
                 }
+                let _ = sender.output(QuickCopyOutput::Toast(self.status.clone()));
+            }
+            QuickCopyMsg::CheckAllClicked => {
+                let summaries = self.source.sync_summaries();
+                self.sync_overview = sync_overview_text(&summaries);
+                self.status = sync_overview_headline(&summaries);
                 let _ = sender.output(QuickCopyOutput::Toast(self.status.clone()));
             }
         }

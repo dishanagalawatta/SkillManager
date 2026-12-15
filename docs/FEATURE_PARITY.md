@@ -12,12 +12,12 @@
 | Category tree (main_category grouping, expand/collapse) | Group-by-category toggle with header rows (P2); expand/collapse | 🟡 grouping done, collapse n/a | — |
 | Filter pills (starred/essential/archived/project/collection) | Starred/Archived toggles + project dropdown + collection dropdown (P2) | ✅ | — |
 | Star / archive / essentials | Star + archive toggles (persistent) | ✅ | — |
-| Multi-select + batch ops | Single selection only | ❌ | P3 |
+| Multi-select + batch ops | GtkMultiSelection + batch bar (Star/Archive/Copy refs/Clear) | ✅ | — |
 | Sort options | Name/Path/Project sort dropdown (P2) | ✅ | — |
-| Inspector: metadata, preview, references | Metadata + markdown-lite Contents (P2); references list still missing | 🟡 | P3 |
-| Annotations (points/redactions editor) | Stored JSON only, no UI | ❌ | P3 |
-| Reveal/open skill in editor/files | — | ❌ | P3 |
-| Compact/comfortable density setting | Fixed rows | ❌ | P3 |
+| Inspector: metadata, preview, references | Metadata + markdown Contents + References list (P3) | ✅ | — |
+| Annotations (points/redactions editor) | Snap redaction editor (drag rects, black-fill) in P3; skill annotations editor still missing | 🟡 snap ✅ | P4 |
+| Reveal/open skill in editor/files | Reveal in Files via XdgOpener (P3) | ✅ reveal | — |
+| Compact/comfortable density setting | Fixed rows (font-family setting landed P3B) | 🟡 font ✅ | — |
 
 ## QuickCopy, Commands, Deploy
 
@@ -26,8 +26,8 @@
 | Per-client reference formats (6 clients) | ✅ incl. brand logos | ✅ | — |
 | Project cycling | Project dropdown | ✅ | — |
 | Custom commands CRUD + carry dialog | Create/add-selected/remove (no edit/rename, no emoji/icon picker) | 🟡 | P2 (edit deferred P3) |
-| Temp copies / clipboard history | — | ❌ | P3 |
-| Surgical git sync (stale per-repo diff) | Per-skill Check status + Deploy (copy/symlink) | 🟡 no repo-wide stale overview, no pull | P3 |
+| Temp copies / clipboard history | — | ❌ | P4 |
+| Surgical git sync (stale per-repo diff) | Per-skill check/deploy + repo-wide Check-all overview (P3); pull still via Deploy | 🟡 | — |
 
 ## Packages & Updates
 
@@ -35,7 +35,7 @@
 |---|---|---|---|
 | Built-in catalog (7 git pkgs) | ✅ one-click installs (PR #53) | ✅ | — |
 | Install from URL / npx | Git URL only; npx unsupported | 🟡 | P3 |
-| Package edit (rename/source), version pinning | Remove row only (files stay) | 🟡 | P3 |
+| Package edit (rename/source), version pinning | Edit dialog (name/URL via update_package) + per-package update check (P3B); dest-folder rename on edit still manual | 🟡 | — |
 | Package update checks (fetch → newer?) | — | ❌ | P1 (`check_for_update` core exists, unwired) |
 | App release check + download/install | Real GitHub release check via sm-core app_update (P1+P2); download/install hand-off still placeholder | 🟡 check ✅ | — |
 | Orphan-install recovery | ✅ adoption (PR #57) | ✅ | — |
@@ -45,9 +45,9 @@
 | Feature (old) | Rust today | Status | Batch |
 |---|---|---|---|
 | Capture (portal), save to project, copy, paste | ✅ full-frame flow | ✅ | — |
-| Region selection overlay | Full frame only | ❌ | P3 |
-| PII redaction editor (points/blur) | — | ❌ | P3 |
-| Image inspector (colour isolation/pixel) | — | ❌ | P3 |
+| Region selection overlay | Full-frame portal capture + in-dialog crop editor (P3B); compositor region pick still portal-dependent | 🟡 crop ✅ | — |
+| PII redaction editor (points/blur) | Drag-rectangle black-fill redaction in snap dialog (P3B) | ✅ | — |
+| Image inspector (colour isolation/pixel) | — | ❌ | P4 |
 
 ## Settings, Tasks, Diagnostics
 
@@ -55,11 +55,11 @@
 |---|---|---|---|
 | Projects CRUD + rescan | ✅ + indexing | ✅ | — |
 | Collections CRUD/assign | ✅ | ✅ | — |
-| Sources management (skill roots ≠ projects) | Projects double as sources | 🟡 | P3 |
-| Shortcuts editor (rebindable) | Fixed defaults only (P2), no editor | 🟡 | P3 editor |
-| Appearance: theme toggle, fonts, accent | System/Light/Dark setting + Ctrl+T cycle (P2); fonts/accent pickers missing | 🟡 | P3 fonts/accent |
+| Sources management (skill roots ≠ projects) | Projects double as sources (unchanged) | 🟡 | P4 |
+| Shortcuts editor (rebindable) | Rebindable editor with capture + reset, persisted (P3B) | ✅ | — |
+| Appearance: theme toggle, fonts, accent | System/Light/Dark + accent picker (CSS override) + font-family entry (P3B) | ✅ | — |
 | Window state persistence | Size/maximized/last-page persisted via settings (P2) | ✅ | — |
-| Diagnostics pane (health/logs/report bundle) | In-app Diagnostics group (counts/schema/portal/db path + copy) (P2); report bundle missing | 🟡 | P3 bundle |
+| Diagnostics pane (health/logs/report bundle) | Diagnostics group + Export report (diag + app log tail) (P3B); sm-app writes daily file logs | ✅ | — |
 | Tasks (composer + panel) | ✅ CRUD + toggle | ✅ | — |
 | Telemetry/analytics | Removed by design (no customers) | ⏭️ | — |
 
@@ -68,7 +68,7 @@
 | Feature (old) | Rust today | Status | Batch |
 |---|---|---|---|
 | Global hotkeys | Settings guidance only (portal session deferred) | 🟡 | P3 |
-| File watcher (auto-rescan on change) | Manual rescan only | ❌ | P3 |
+| File watcher (auto-rescan on change) | notify watcher, debounced, rebuilds on project add/remove (P3) | ✅ | — |
 | Single-instance activation (`--activate <action>`) | `--activate library/quickcopy/settings/updates/snap` wired sm-app→sm-ui (P2+integrator) | ✅ | — |
 | Clipboard (text/image, verified) | ✅ wl-copy dual-write | ✅ | — |
 | MCP: skills search/get/copy, projects, commands, tasks, packages, screenshot | 9 tools (P1): +packages_list, tasks_add, screenshot; skills_get body excerpt | ✅ | — |

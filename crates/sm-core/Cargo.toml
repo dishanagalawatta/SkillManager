@@ -18,6 +18,9 @@ uuid.workspace = true
 # App-update release check only (app_update module): blocking HTTPS GET
 # with rustls; no async runtime in sm-core.
 ureq = { version = "3", features = ["rustls"] }
+# Filesystem watching for the watcher module (inotify on Linux via the
+# RecommendedWatcher backend).
+notify = "8"
 
 [lints]
 workspace = true

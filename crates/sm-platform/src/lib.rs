@@ -24,6 +24,8 @@
 //!   synchronous Secret Service store; values never in errors.
 //! * [`notify`] — `DbusNotifications`: `NotifyPort` via zbus blocking
 //!   `org.freedesktop.Notifications.Notify`, session-bus guarded.
+//! * [`opener`] — `XdgOpener`: `OpenerPort` via `xdg-open` (open a path,
+//!   reveal its parent directory).
 //! * [`screenshot`] — `PortalScreenshot`: `ScreenshotPort` via the ashpd
 //!   Screenshot portal on a per-call current-thread runtime.
 //!
@@ -38,6 +40,7 @@ pub mod git;
 pub mod hotkeys;
 pub mod input_guard;
 pub mod notify;
+pub mod opener;
 pub mod paste;
 pub mod screenshot;
 pub mod secrets;
@@ -60,6 +63,7 @@ pub use input_guard::{
     injection_refused_reason, injection_refused_reason_with,
 };
 pub use notify::{DbusNotifications, EnvGetter, SESSION_BUS_ENV, require_session_bus_with};
+pub use opener::{XDG_OPEN, XdgOpener};
 pub use paste::{
     CTRL_V_SEQUENCE, InjectionGuard, KEY_CTRL, KEY_V, YdotoolHealth, YdotoolPaste,
     ydotool_daemon_health, ydotool_socket_path,
