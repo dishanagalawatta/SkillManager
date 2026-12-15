@@ -38,6 +38,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         project_id: None,
         version: None,
         tags: Vec::new(),
+        category: String::new(),
         body_text: "# Alpha\n".to_string(),
     })?;
     McpServer::run_stdio_blocking(store, allow_write)

@@ -80,6 +80,7 @@ pub fn refresh_project_skills(
             project_id: Some(project.id),
             version: discovered.frontmatter.version.clone(),
             tags: discovered.frontmatter.tags.clone(),
+            category: discovered.meta.category.clone(),
             body_text: discovered.body.clone(),
         };
         repo.upsert_skill(&upsert)?;
