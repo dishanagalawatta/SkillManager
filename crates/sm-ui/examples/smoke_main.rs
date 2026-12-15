@@ -9,8 +9,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use sm_domain::{ClipboardPort, DomainResult, GitPort, PastePort, ScreenshotPort};
-use sm_ui::library_model::FakeClipboard;
-use sm_ui::{InitialAction, store_source};
+use sm_ui::library_model::{FakeClipboard, FakeOpener};
+use sm_ui::{InitialAction, WatcherInit, store_source};
 
 /// Minimal git stub: package installs become empty templates.
 struct StubGit;
@@ -36,9 +36,10 @@ impl GitPort for StubGit {
 struct StubScreenshot;
 impl ScreenshotPort for StubScreenshot {
     fn capture_full_png(&self) -> DomainResult<Vec<u8>> {
-        Err(sm_domain::DomainError::Storage(
-            "smoke harness: no screenshot backend".to_string(),
-        ))
+        // Synthetic 320x200 capture (see snap-fixture.png) so the snap
+        // dialog's crop/redact editor can be exercised headlessly;
+        // the real portal is unavailable in the smoke container.
+        Ok(include_bytes!("snap-fixture.png").to_vec())
     }
 }
 
@@ -86,8 +87,18 @@ fn main() {
             store.clone(),
             portal_available,
         )),
+        Some(WatcherInit { roots: vec![] }),
+        Arc::new(FakeOpener::new()),
         snap,
-        InitialAction::Library,
+        // Dev-only: SMOKE_INITIAL=library|quickcopy|settings|updates|snap
+        // picks the opening page for container screenshot runs.
+        match std::env::var("SMOKE_INITIAL").as_deref() {
+            Ok("quickcopy") => InitialAction::QuickCopy,
+            Ok("settings") => InitialAction::Settings,
+            Ok("updates") => InitialAction::Updates,
+            Ok("snap") => InitialAction::Snap,
+            _ => InitialAction::Library,
+        },
         clipboard,
     );
 }

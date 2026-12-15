@@ -26,6 +26,9 @@ sm-ui = { path = "../sm-ui", optional = true }
 anyhow.workspace = true
 clap.workspace = true
 dirs.workspace = true
+tracing.workspace = true
+tracing-appender = "0.2"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 
 [lints]
 workspace = true

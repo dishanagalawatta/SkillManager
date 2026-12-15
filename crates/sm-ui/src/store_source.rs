@@ -33,13 +33,18 @@ use crate::commands_model::{CommandRow, CommandsSource};
 use crate::library_model::{
     CollectionRow, LibraryRow, LibrarySource, SnapSource, collection_rows, preview_body,
 };
-use crate::quick_copy_model::{QuickCopySource, QuickProjectRow, QuickSkillRow, sync_status_text};
+use crate::quick_copy_model::{
+    QuickCopySource, QuickProjectRow, QuickSkillRow, SyncSummary, summarize_sync, sync_status_text,
+};
 use crate::settings_model::{
     ProjectRow, SettingsSource, app_version_string, project_rows as settings_project_rows,
     validate_project_input,
 };
 use crate::tasks_model::{TaskRow, TasksSource, task_rows};
-use crate::updates::{PackageRow, PackagesSource, UpdatesSource, package_name_from_url};
+use crate::updates::{
+    PackageRow, PackagesSource, UpdatesSource, package_name_from_url, package_update_status,
+    short_error, validate_package_edit,
+};
 
 /// Pure join of inventory + user state into display rows.
 ///
@@ -95,6 +100,14 @@ impl StoreLibrarySource {
             store,
             collection_filter: None,
         }
+    }
+
+    /// Raw file content for one skill id (shared by the preview body
+    /// and the references extraction below).
+    fn content_for(&self, id: &str) -> Option<String> {
+        let metas = self.store.list_skills(None).ok()?;
+        let meta = metas.iter().find(|m| m.id.to_string() == id)?;
+        std::fs::read_to_string(&meta.canonical_path).ok()
     }
 
     /// Read-modify-write one flag on the skill's state row, preserving
@@ -168,10 +181,14 @@ impl LibrarySource for StoreLibrarySource {
     }
 
     fn skill_body(&self, id: &str) -> Option<String> {
-        let metas = self.store.list_skills(None).ok()?;
-        let meta = metas.iter().find(|m| m.id.to_string() == id)?;
-        let content = std::fs::read_to_string(&meta.canonical_path).ok()?;
-        Some(preview_body(&content))
+        self.content_for(id).map(|c| preview_body(&c))
+    }
+
+    fn references_for(&self, id: &str) -> Vec<String> {
+        match self.content_for(id) {
+            Some(content) => sm_core::references::referenced_skill_names(&content),
+            None => Vec::new(),
+        }
     }
 
     fn collections(&self) -> Vec<CollectionRow> {
@@ -232,6 +249,7 @@ pub fn skill_rows(metas: &[SkillMeta]) -> Vec<QuickSkillRow> {
             id: meta.id.to_string(),
             name: meta.name.clone(),
             canonical_path: meta.canonical_path.display().to_string(),
+            project_id: meta.project_id.map(|pid| pid.to_string()),
         })
         .collect();
     rows.sort_by(|a, b| {
@@ -330,6 +348,37 @@ impl QuickCopySource for StoreQuickCopySource {
             .first()
             .map(|entry| sync_status_text(entry.action).to_string())
             .unwrap_or_else(|| "Not deployed yet.".to_string()))
+    }
+
+    fn sync_summaries(&self) -> Vec<SyncSummary> {
+        // Same display order as `projects()` (name, id tiebreak), but
+        // kept in domain form so the plan gets the real project path.
+        let Ok(mut projects) = self.store.list_projects() else {
+            return Vec::new();
+        };
+        projects.sort_by(|a, b| {
+            a.name
+                .cmp(&b.name)
+                .then_with(|| a.id.to_string().cmp(&b.id.to_string()))
+        });
+        let mut summaries = Vec::with_capacity(projects.len());
+        for project in &projects {
+            let metas = self.store.list_skills(Some(project.id)).unwrap_or_default();
+            let summary = match sm_core::git_sync::plan_surgical_sync(&metas, &project.path) {
+                Ok(entries) => summarize_sync(&project.name, &entries),
+                // One unreadable/missing source should not sink the
+                // whole overview: count the project's skills as not
+                // deployed (the per-skill Check surfaces the error).
+                Err(_) => SyncSummary {
+                    project_name: project.name.clone(),
+                    stale_names: Vec::new(),
+                    up_to_date: 0,
+                    missing: metas.len(),
+                },
+            };
+            summaries.push(summary);
+        }
+        summaries
     }
 }
 
@@ -579,6 +628,110 @@ impl SettingsSource for StoreSettingsSource {
                 })
                 .unwrap_or_default(),
         }
+    }
+
+    fn shortcut(&self, action: &str) -> String {
+        let stored = self
+            .store
+            .get_setting(&format!("shortcut_{action}"))
+            .ok()
+            .flatten()
+            .and_then(|v| v.as_str().map(str::to_string))
+            .filter(|v| !v.trim().is_empty());
+        match stored {
+            Some(value) => value,
+            None => crate::settings_model::default_shortcut(action)
+                .unwrap_or_default()
+                .to_string(),
+        }
+    }
+
+    fn set_shortcut(&mut self, action: &str, trigger: &str) -> Result<(), String> {
+        crate::settings_model::validate_shortcut_assignment(action, trigger)?;
+        set_json_string_setting(&self.store, &format!("shortcut_{action}"), trigger.trim())
+    }
+
+    fn reset_shortcuts(&mut self) {
+        // No delete in SettingsRepo: writing the defaults back is
+        // observably identical through `shortcut()`.
+        for (action, _, default) in crate::settings_model::SHORTCUT_ACTIONS {
+            let _ = set_json_string_setting(&self.store, &format!("shortcut_{action}"), default);
+        }
+    }
+
+    fn accent(&self) -> String {
+        self.store
+            .get_setting("accent")
+            .ok()
+            .flatten()
+            .and_then(|v| v.as_str().map(str::to_string))
+            .filter(|v| crate::settings_model::validate_accent(v).is_ok())
+            .unwrap_or_else(|| "system".to_string())
+    }
+
+    fn set_accent(&mut self, value: &str) -> Result<(), String> {
+        crate::settings_model::validate_accent(value)?;
+        set_json_string_setting(&self.store, "accent", value)
+    }
+
+    fn font_family(&self) -> String {
+        self.store
+            .get_setting("font_family")
+            .ok()
+            .flatten()
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_default()
+    }
+
+    fn set_font_family(&mut self, family: &str) -> Result<(), String> {
+        set_json_string_setting(&self.store, "font_family", family.trim())
+    }
+
+    fn report_text(&self) -> String {
+        crate::settings_model::build_report(
+            &self.diagnostics(),
+            &newest_log_tail(dirs::state_dir().as_deref(), 50),
+        )
+    }
+}
+
+/// Persist a string setting as a JSON string value (escape-safe —
+/// font families / triggers are user text, unlike the validated
+/// appearance values that use the inline parse form).
+fn set_json_string_setting(store: &sm_store::Store, key: &str, value: &str) -> Result<(), String> {
+    store
+        .set_setting(key, serde_json::Value::String(value.to_string()))
+        .map_err(|e| e.to_string())
+}
+
+/// Tail (last `max_lines`) of the newest
+/// `<state_dir>/skill-manager/logs/skill-manager.log.*` file, or an
+/// empty string when no readable log exists. Daily-rolling file
+/// names sort chronologically, so the lexicographically greatest
+/// is the newest.
+pub fn newest_log_tail(state_dir: Option<&std::path::Path>, max_lines: usize) -> String {
+    let Some(state_dir) = state_dir else {
+        return String::new();
+    };
+    let log_dir = state_dir.join("skill-manager").join("logs");
+    let Ok(entries) = std::fs::read_dir(&log_dir) else {
+        return String::new();
+    };
+    let newest = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("skill-manager.log"))
+        })
+        .max();
+    match newest {
+        Some(path) => match std::fs::read_to_string(&path) {
+            Ok(content) => crate::settings_model::last_lines(&content, max_lines),
+            Err(_) => String::new(),
+        },
+        None => String::new(),
     }
 }
 
@@ -975,6 +1128,46 @@ impl PackagesSource for StorePackagesSource {
             .delete_package(package_id)
             .map_err(|e| e.to_string())
     }
+
+    fn update_package(&mut self, id: &str, name: &str, url: &str) -> Result<(), String> {
+        let (name, url) = validate_package_edit(name, url)?;
+        let package_id = parse_package_id(id)?;
+        let mut package = self
+            .store
+            .list_packages()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .find(|p| p.id == package_id)
+            .ok_or_else(|| format!("package not found: {id}"))?;
+        package.name = name;
+        package.source_url = url;
+        self.store
+            .update_package(&package)
+            .map_err(|e| e.to_string())
+    }
+
+    fn check_update(&self, id: &str) -> Result<String, String> {
+        let package = self
+            .store
+            .list_packages()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .find(|p| p.id.to_string() == id)
+            .ok_or_else(|| format!("package not found: {id}"))?;
+        let sanitized = sm_core::packages::sanitize_package_name(&package.name)
+            .map_err(|e| short_error(&e.to_string()))?;
+        let dest = self.dest_root.join(sanitized);
+        if !dest.is_dir() {
+            return Err(short_error(&format!(
+                "package folder not found: {}",
+                dest.display()
+            )));
+        }
+        let result = sm_core::packages::check_for_update(&*self.git, &dest)
+            .map_err(|e| short_error(&e.to_string()));
+        let current = self.git.head_short(&dest).ok().flatten();
+        Ok(package_update_status(&result, current.as_deref()))
+    }
 }
 
 /// [`SnapSource`] delegating to the injected screenshot/paste ports
@@ -1016,6 +1209,10 @@ mod tests {
     struct FakeGitPort {
         head: Option<String>,
         clones: StdMutex<Vec<String>>,
+        /// When set, `fetch` moves HEAD to this value (update-check
+        /// moved-HEAD simulation).
+        fetch_head: StdMutex<Option<String>>,
+        fetched: StdMutex<bool>,
     }
 
     impl FakeGitPort {
@@ -1023,16 +1220,31 @@ mod tests {
             Self {
                 head,
                 clones: StdMutex::new(Vec::new()),
+                fetch_head: StdMutex::new(None),
+                fetched: StdMutex::new(false),
             }
         }
 
         fn clone_count(&self) -> usize {
             self.clones.lock().unwrap().len()
         }
+
+        fn script_fetch_head(&self, head: Option<String>) {
+            *self.fetch_head.lock().unwrap() = head;
+            // Re-arm: the NEXT fetch moves HEAD (a prior check's
+            // fetch must not leak into the next check's "before").
+            *self.fetched.lock().unwrap() = false;
+        }
     }
 
     impl GitPort for FakeGitPort {
         fn head_short(&self, _repo: &Path) -> sm_domain::DomainResult<Option<String>> {
+            if *self.fetched.lock().unwrap() {
+                let moved = self.fetch_head.lock().unwrap().clone();
+                if moved.is_some() {
+                    return Ok(moved);
+                }
+            }
             Ok(self.head.clone())
         }
         fn is_dirty(&self, _repo: &Path) -> sm_domain::DomainResult<bool> {
@@ -1050,6 +1262,7 @@ mod tests {
             Ok(())
         }
         fn fetch(&self, _repo: &Path) -> sm_domain::DomainResult<()> {
+            *self.fetched.lock().unwrap() = true;
             Ok(())
         }
         fn changed_files(&self, _repo: &Path) -> sm_domain::DomainResult<Vec<PathBuf>> {
@@ -1202,6 +1415,50 @@ mod tests {
             source
                 .skill_body("00000000-0000-0000-0000-000000000000")
                 .is_none()
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn store_references_for_extracts_names_from_file_content() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!("sm-ui-refs-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(dir.join("demo")).unwrap();
+        let file = dir.join("demo").join("SKILL.md");
+        std::fs::write(
+            &file,
+            "---\nname: demo\ndescription: Demo.\n---\n# Demo\n\nUse /alpha-skill then @beta-skill.\n",
+        )
+        .unwrap();
+
+        let store = Arc::new(sm_store::Store::open_in_memory().unwrap());
+        let skill_id = store
+            .upsert_skill(&SkillUpsert {
+                canonical_path: file.clone(),
+                name: "demo".to_string(),
+                description: "Demo.".to_string(),
+                project_id: None,
+                version: None,
+                category: String::new(),
+                tags: Vec::new(),
+                body_text: String::new(),
+            })
+            .unwrap();
+
+        let source = StoreLibrarySource::new(store);
+        assert_eq!(
+            source.references_for(&skill_id.to_string()),
+            ["alpha-skill", "beta-skill"]
+        );
+        assert!(source.references_for("not-a-uuid").is_empty());
+        assert!(
+            source
+                .references_for("00000000-0000-0000-0000-000000000000")
+                .is_empty()
         );
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -2015,6 +2272,82 @@ mod tests {
     }
 
     #[test]
+    fn store_sync_summaries_counts_missing_then_up_to_date() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        struct TempTree(PathBuf);
+        impl Drop for TempTree {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let root =
+            std::env::temp_dir().join(format!("sm-ui-syncsum-{}-{nanos}", std::process::id()));
+        let tree = TempTree(root.clone());
+        let skill_file = root.join("src").join("alpha").join("SKILL.md");
+        std::fs::create_dir_all(skill_file.parent().unwrap()).unwrap();
+        std::fs::write(
+            &skill_file,
+            "---\nname: alpha\ndescription: A.\n---\n# Alpha\n",
+        )
+        .unwrap();
+        let project_dir = root.join("proj");
+        std::fs::create_dir_all(&project_dir).unwrap();
+
+        let store = Arc::new(sm_store::Store::open_in_memory().unwrap());
+        let project = Project {
+            id: ProjectId::new(),
+            name: "proj".to_string(),
+            path: project_dir.clone(),
+            alias: None,
+        };
+        store.insert_project(&project).unwrap();
+        let skill_id = store
+            .upsert_skill(&SkillUpsert {
+                canonical_path: skill_file.clone(),
+                name: "alpha".to_string(),
+                description: "A.".to_string(),
+                project_id: Some(project.id),
+                version: None,
+                category: String::new(),
+                tags: Vec::new(),
+                body_text: String::new(),
+            })
+            .unwrap();
+
+        let mut source = StoreQuickCopySource::new(store.clone(), Arc::new(FakeClipboard::new()));
+
+        // skill_rows carry the owning project id now.
+        let listed = source.skills_for(&project.id.to_string());
+        assert_eq!(listed.len(), 1);
+        assert_eq!(
+            listed[0].project_id.as_deref(),
+            Some(project.id.to_string().as_str())
+        );
+
+        // Nothing deployed yet.
+        let summaries = source.sync_summaries();
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].project_name, "proj");
+        assert_eq!(summaries[0].missing, 1);
+        assert_eq!(summaries[0].up_to_date, 0);
+        assert!(summaries[0].stale_names.is_empty());
+
+        // Deploy, then the summary flips to up to date.
+        source
+            .deploy(&skill_id.to_string(), &project.id.to_string(), false)
+            .unwrap();
+        let summaries = source.sync_summaries();
+        assert_eq!(summaries[0].up_to_date, 1);
+        assert_eq!(summaries[0].missing, 0);
+
+        drop(tree);
+    }
+
+    #[test]
     fn store_snap_source_delegates_and_maps_errors() {
         let shot = Arc::new(FakeScreenshotPort {
             result: Ok(vec![9, 8, 7]),
@@ -2132,6 +2465,70 @@ mod tests {
     }
 
     #[test]
+    fn store_package_update_and_check_update_roundtrip() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let root =
+            std::env::temp_dir().join(format!("sm-ui-pkgedit-{}-{nanos}", std::process::id()));
+        let dest_root = root.join("packages");
+        let dest = dest_root.join("Marketing_Skills");
+        std::fs::create_dir_all(dest.join("seo-skill")).unwrap();
+        std::fs::write(
+            dest.join("seo-skill").join("SKILL.md"),
+            "---\nname: seo-skill\ndescription: SEO.\n---\n# SEO\n",
+        )
+        .unwrap();
+
+        let store = Arc::new(sm_store::Store::open_in_memory().unwrap());
+        let git = Arc::new(FakeGitPort::new(Some("abc1234".to_string())));
+        let mut source = StorePackagesSource::new(store.clone(), git.clone(), dest_root.clone());
+
+        let url = "https://github.com/coreyhaines31/marketingskills.git";
+        source.install(url, Some("Marketing Skills")).unwrap();
+        let id = source.packages()[0].id.clone();
+
+        // Edit: rename + new URL; version/links preserved.
+        source
+            .update_package(
+                &id,
+                "Marketing Renamed",
+                "https://example.invalid/moved.git",
+            )
+            .unwrap();
+        let packages = source.packages();
+        assert_eq!(packages[0].name, "Marketing Renamed");
+        assert_eq!(packages[0].source_url, "https://example.invalid/moved.git");
+        assert_eq!(packages[0].skill_count, 1);
+        assert!(source.update_package(&id, " ", "https://x").is_err());
+        assert!(source.update_package("missing", "x", "https://x").is_err());
+        assert_eq!(source.packages()[0].name, "Marketing Renamed");
+
+        // Check: dest dir is under the ORIGINAL sanitized name, so
+        // after a rename the folder lookup must still find the row
+        // (it recomputes from the CURRENT name — renamed packages
+        // report the missing folder honestly rather than checking a
+        // different package's tree).
+        let missing = source.check_update(&id).unwrap_err();
+        assert!(missing.contains("not found"), "error was: {missing}");
+
+        // Rename back: folder resolves again; HEAD unchanged -> up to date.
+        source.update_package(&id, "Marketing Skills", url).unwrap();
+        assert_eq!(source.check_update(&id).unwrap(), "Up to date (abc1234)");
+
+        // Fetch moves HEAD -> update available with both shorts.
+        git.script_fetch_head(Some("def5678".to_string()));
+        assert_eq!(
+            source.check_update(&id).unwrap(),
+            "Update available: abc1234 → def5678"
+        );
+        assert!(source.check_update("missing").is_err());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn store_settings_persist_appearance_window_lastpage_and_diagnostics() {
         let store = Arc::new(sm_store::Store::open_in_memory().unwrap());
         let mut source = StoreSettingsSource::new(store.clone(), true);
@@ -2190,5 +2587,72 @@ mod tests {
             update_check_result("1.0.0", Err(sm_core::app_update::AppUpdateError::Http(500)))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn store_settings_persist_shortcuts_accent_font_and_report() {
+        let store = Arc::new(sm_store::Store::open_in_memory().unwrap());
+        let mut source = StoreSettingsSource::new(store.clone(), false);
+
+        // Defaults.
+        assert_eq!(source.shortcut("quickcopy"), "<Alt>1");
+        assert_eq!(source.accent(), "system");
+        assert_eq!(source.font_family(), "");
+
+        source.set_shortcut("quickcopy", "<Super>q").unwrap();
+        assert_eq!(source.shortcut("quickcopy"), "<Super>q");
+        assert!(source.set_shortcut("quickcopy", "").is_err());
+        assert!(source.set_shortcut("bogus", "<Alt>1").is_err());
+        assert_eq!(source.shortcut("quickcopy"), "<Super>q");
+
+        source.reset_shortcuts();
+        assert_eq!(source.shortcut("quickcopy"), "<Alt>1");
+        assert_eq!(source.shortcut("library"), "<Alt>2");
+
+        source.set_accent("teal").unwrap();
+        assert_eq!(source.accent(), "teal");
+        assert!(source.set_accent("sepia").is_err());
+        assert_eq!(source.accent(), "teal");
+
+        source.set_font_family("  Fira Sans ").unwrap();
+        assert_eq!(source.font_family(), "Fira Sans");
+        source.set_font_family("").unwrap();
+        assert_eq!(source.font_family(), "");
+
+        // Report bundle: header + diagnostics; no log dir in the
+        // test HOME state path is tolerated (placeholder text).
+        let report = source.report_text();
+        assert!(report.contains("SkillManager report\nVersion: "));
+        assert!(report.contains("Schema version:"));
+        assert!(report.contains("--- recent log ---"));
+    }
+
+    #[test]
+    fn newest_log_tail_picks_newest_daily_file_and_caps() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let state = std::env::temp_dir().join(format!("sm-ui-logtail-{nanos}"));
+        let logs = state.join("skill-manager").join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        std::fs::write(logs.join("skill-manager.log.2026-12-14"), "old-1\nold-2\n").unwrap();
+        let tail_content: Vec<String> = (0..60).map(|i| format!("new-{i}")).collect();
+        std::fs::write(
+            logs.join("skill-manager.log.2026-12-15"),
+            tail_content.join("\n"),
+        )
+        .unwrap();
+        std::fs::write(logs.join("unrelated.txt"), "ignore me\n").unwrap();
+
+        let tail = newest_log_tail(Some(&state), 50);
+        assert!(tail.contains("new-59"));
+        assert!(tail.contains("new-10"), "50-line cap keeps new-10..new-59");
+        assert!(!tail.contains("new-9\n"), "older lines capped away");
+        assert!(!tail.contains("old-1"));
+        assert_eq!(newest_log_tail(Some(&state.join("missing")), 50), "");
+        assert_eq!(newest_log_tail(None, 50), "");
+
+        let _ = std::fs::remove_dir_all(&state);
     }
 }

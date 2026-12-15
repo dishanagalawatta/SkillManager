@@ -108,6 +108,61 @@ pub trait PackagesSource {
     /// Remove a package row (installed files stay on disk — see the
     /// Store-backed impl's TODO).
     fn remove(&mut self, id: &str) -> Result<(), String>;
+
+    /// Rename a package and/or change its source URL (version and
+    /// skill links preserved). Name/URL are validated non-empty.
+    fn update_package(&mut self, id: &str, name: &str, url: &str) -> Result<(), String>;
+
+    /// Fetch the package's clone and compare HEADs: returns display
+    /// text (`"Up to date (<short>)"`, `"Update available: a → b"`,
+    /// or a shortened error).
+    fn check_update(&self, id: &str) -> Result<String, String>;
+}
+
+/// Validate package-edit input: trimmed non-empty name + URL.
+/// Returns the trimmed pair. Pure.
+pub fn validate_package_edit(name: &str, url: &str) -> Result<(String, String), String> {
+    let name = name.trim();
+    let url = url.trim();
+    if name.is_empty() {
+        return Err("Package name must not be empty.".to_string());
+    }
+    if url.is_empty() {
+        return Err("Package URL must not be empty.".to_string());
+    }
+    Ok((name.to_string(), url.to_string()))
+}
+
+/// Shorten an error for a status line: first line only, capped at
+/// 160 chars (+ `…`). Pure.
+pub fn short_error(text: &str) -> String {
+    let first = text.lines().next().unwrap_or("").trim();
+    if first.chars().count() <= 160 {
+        first.to_string()
+    } else {
+        let mut out: String = first.chars().take(160).collect();
+        out.push('…');
+        out
+    }
+}
+
+/// Display text for a per-package update check. Pure.
+pub fn package_update_status(
+    result: &Result<Option<sm_core::packages::UpdateCheck>, String>,
+    current_short: Option<&str>,
+) -> String {
+    match result {
+        Ok(Some(check)) => format!(
+            "Update available: {} → {}",
+            check.before.as_deref().unwrap_or("?"),
+            check.after.as_deref().unwrap_or("?")
+        ),
+        Ok(None) => match current_short {
+            Some(short) if !short.is_empty() => format!("Up to date ({short})"),
+            _ => "Up to date.".to_string(),
+        },
+        Err(error) => short_error(error),
+    }
 }
 
 /// Display order for catalog entries: featured first (stable within
@@ -135,11 +190,18 @@ pub fn is_installed(catalog_url: &str, installed: &[PackageRow]) -> bool {
 pub struct FakePackagesSource {
     packages: Vec<PackageRow>,
     next_id: usize,
+    /// Scripted per-package check results (demo/tests).
+    check_results: std::collections::BTreeMap<String, Result<String, String>>,
 }
 
 impl FakePackagesSource {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Script the `check_update` result for one package id.
+    pub fn set_check_result(&mut self, id: &str, result: Result<String, String>) {
+        self.check_results.insert(id.to_string(), result);
     }
 }
 
@@ -185,6 +247,29 @@ impl PackagesSource for FakePackagesSource {
             None => Err(format!("package not found: {id}")),
         }
     }
+
+    fn update_package(&mut self, id: &str, name: &str, url: &str) -> Result<(), String> {
+        let (name, url) = validate_package_edit(name, url)?;
+        let Some(package) = self.packages.iter_mut().find(|p| p.id == id) else {
+            return Err(format!("package not found: {id}"));
+        };
+        package.name = name;
+        package.source_url = url;
+        Ok(())
+    }
+
+    fn check_update(&self, id: &str) -> Result<String, String> {
+        if let Some(scripted) = self.check_results.get(id) {
+            return scripted.clone();
+        }
+        match self.packages.iter().find(|p| p.id == id) {
+            Some(package) => Ok(format!(
+                "Up to date ({})",
+                package.version.as_deref().unwrap_or("demo")
+            )),
+            None => Err(format!("package not found: {id}")),
+        }
+    }
 }
 
 /// Initialisation payload: version + packages sources.
@@ -200,6 +285,12 @@ pub enum UpdatesMsg {
     /// Catalog install: (url, display_name).
     InstallCatalog(String, String),
     RemovePackage(String),
+    /// Per-package "Check" clicked (fetch + HEAD compare).
+    CheckPackage(String),
+    /// Per-package "Edit" clicked (opens the edit dialog).
+    EditPackage(String),
+    /// Edit-dialog Save: (package_id, name, url).
+    PackageEditSave(String, String, String),
 }
 
 /// Transient feedback forwarded to the shell's toast overlay.
@@ -219,6 +310,9 @@ pub struct Updates {
     /// Catalog entries in display order (featured first, stable).
     catalog_entries: Vec<CatalogPackage>,
     catalog_list: gtk4::ListBox,
+    /// Open edit-dialog window + its error label (closed on save).
+    edit_window: Option<gtk4::Window>,
+    edit_status: Option<gtk4::Label>,
 }
 
 impl Updates {
@@ -231,6 +325,86 @@ impl Updates {
             &self.package_rows,
             sender,
         );
+    }
+
+    /// Modal package-edit window (name + source URL, prefilled).
+    /// Save routes through `PackageEditSave`; the window is closed
+    /// by the update handler on success.
+    fn open_package_edit(&mut self, package: &PackageRow, sender: &ComponentSender<Self>) {
+        let parent = self
+            .packages_list
+            .root()
+            .and_then(|root| root.downcast::<gtk4::Window>().ok());
+
+        let window = gtk4::Window::new();
+        window.set_title(Some("Edit package"));
+        window.set_modal(true);
+        window.set_default_size(480, 220);
+        if let Some(parent) = &parent {
+            window.set_transient_for(Some(parent));
+            window.set_destroy_with_parent(true);
+        }
+
+        let content = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+        content.set_margin_all(14);
+
+        let heading = gtk4::Label::new(Some("Edit package"));
+        heading.set_xalign(0.0);
+        heading.add_css_class("title-2");
+        content.append(&heading);
+
+        let name_entry = gtk4::Entry::new();
+        name_entry.set_text(&package.name);
+        name_entry.set_placeholder_text(Some("Package name"));
+        name_entry.update_property(&[gtk4::accessible::Property::Label("Package name")]);
+        content.append(&name_entry);
+
+        let url_entry = gtk4::Entry::new();
+        url_entry.set_text(&package.source_url);
+        url_entry.set_placeholder_text(Some("Package git URL"));
+        url_entry.update_property(&[gtk4::accessible::Property::Label("Package source URL")]);
+        content.append(&url_entry);
+
+        let status = gtk4::Label::new(None);
+        status.set_xalign(0.0);
+        status.set_wrap(true);
+        status.set_visible(false);
+        content.append(&status);
+
+        let cancel_button = gtk4::Button::new();
+        cancel_button.set_label("Cancel");
+        {
+            let window = window.clone();
+            cancel_button.connect_clicked(move |_| window.close());
+        }
+
+        let save_button = gtk4::Button::new();
+        save_button.set_label("Save");
+        save_button.add_css_class("suggested-action");
+        {
+            let package_id = package.id.clone();
+            let name_entry = name_entry.clone();
+            let url_entry = url_entry.clone();
+            let save_sender = sender.input_sender().clone();
+            save_button.connect_clicked(move |_| {
+                save_sender.emit(UpdatesMsg::PackageEditSave(
+                    package_id.clone(),
+                    name_entry.text().to_string(),
+                    url_entry.text().to_string(),
+                ));
+            });
+        }
+
+        let action_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        action_row.append(&cancel_button);
+        save_button.set_hexpand(true);
+        action_row.append(&save_button);
+        content.append(&action_row);
+
+        window.set_child(Some(&content));
+        self.edit_window = Some(window.clone());
+        self.edit_status = Some(status);
+        window.present();
     }
 }
 
@@ -275,6 +449,32 @@ fn package_row_widget(
 
     text_box.append(&name_label);
     text_box.append(&detail_label);
+
+    let check_button = gtk4::Button::new();
+    check_button.set_label("Check");
+    check_button.set_valign(gtk4::Align::Center);
+    let check_accessible = format!("Check for updates to {}", package.name);
+    check_button.set_tooltip_text(Some(&check_accessible));
+    check_button.update_property(&[gtk4::accessible::Property::Label(&check_accessible)]);
+    let check_id = package.id.clone();
+    let check_sender = sender.clone();
+    check_button.connect_clicked(move |_| {
+        check_sender.emit(UpdatesMsg::CheckPackage(check_id.clone()));
+    });
+    content.append(&check_button);
+
+    let edit_button = gtk4::Button::new();
+    edit_button.set_label("Edit");
+    edit_button.set_valign(gtk4::Align::Center);
+    let edit_accessible = format!("Edit package {}", package.name);
+    edit_button.set_tooltip_text(Some(&edit_accessible));
+    edit_button.update_property(&[gtk4::accessible::Property::Label(&edit_accessible)]);
+    let edit_id = package.id.clone();
+    let edit_sender = sender.clone();
+    edit_button.connect_clicked(move |_| {
+        edit_sender.emit(UpdatesMsg::EditPackage(edit_id.clone()));
+    });
+    content.append(&edit_button);
 
     let remove_button = gtk4::Button::new();
     remove_button.set_label("Remove");
@@ -554,6 +754,8 @@ impl SimpleComponent for Updates {
             package_entry: package_entry_widget.clone(),
             catalog_entries,
             catalog_list: catalog_box_widget.clone(),
+            edit_window: None,
+            edit_status: None,
         };
 
         let package_entry = &package_entry_widget;
@@ -605,6 +807,41 @@ impl SimpleComponent for Updates {
                     Err(error) => self.status = error,
                 }
                 let _ = sender.output(UpdatesOutput::Toast(self.status.clone()));
+            }
+            UpdatesMsg::CheckPackage(id) => {
+                self.status = match self.packages.check_update(&id) {
+                    Ok(text) => text,
+                    Err(error) => error,
+                };
+                let _ = sender.output(UpdatesOutput::Toast(self.status.clone()));
+            }
+            UpdatesMsg::EditPackage(id) => {
+                if let Some(package) = self.package_rows.iter().find(|p| p.id == id).cloned() {
+                    self.open_package_edit(&package, &sender);
+                }
+            }
+            UpdatesMsg::PackageEditSave(id, name, url) => {
+                let set_dialog_error = |text: &str, label: &Option<gtk4::Label>| {
+                    if let Some(label) = label {
+                        label.set_text(text);
+                        label.set_visible(true);
+                    }
+                };
+                match validate_package_edit(&name, &url) {
+                    Err(error) => set_dialog_error(&error, &self.edit_status),
+                    Ok((name, url)) => match self.packages.update_package(&id, &name, &url) {
+                        Ok(()) => {
+                            self.status = format!("Updated package {name}.");
+                            self.refresh_packages(sender.input_sender());
+                            if let Some(window) = self.edit_window.take() {
+                                window.close();
+                            }
+                            self.edit_status = None;
+                            let _ = sender.output(UpdatesOutput::Toast(self.status.clone()));
+                        }
+                        Err(error) => set_dialog_error(&error, &self.edit_status),
+                    },
+                }
             }
         }
     }
@@ -742,6 +979,83 @@ mod tests {
             .install("https://example.invalid/other-pkg.git", None)
             .unwrap();
         assert_eq!(source.packages()[2].name, "other-pkg");
+    }
+
+    #[test]
+    fn validate_package_edit_trims_and_rejects_empty() {
+        assert_eq!(
+            validate_package_edit("  My Pkg ", " https://x/y.git ").unwrap(),
+            ("My Pkg".to_string(), "https://x/y.git".to_string())
+        );
+        assert!(validate_package_edit("", "https://x").is_err());
+        assert!(validate_package_edit("  ", "https://x").is_err());
+        assert!(validate_package_edit("name", "").is_err());
+        assert!(validate_package_edit("name", "  ").is_err());
+    }
+
+    #[test]
+    fn package_update_status_formats_all_outcomes() {
+        use sm_core::packages::UpdateCheck;
+        let moved = UpdateCheck {
+            before: Some("abc1234".to_string()),
+            after: Some("def5678".to_string()),
+        };
+        assert_eq!(
+            package_update_status(&Ok(Some(moved)), Some("abc1234")),
+            "Update available: abc1234 → def5678"
+        );
+        assert_eq!(
+            package_update_status(&Ok(None), Some("abc1234")),
+            "Up to date (abc1234)"
+        );
+        assert_eq!(package_update_status(&Ok(None), None), "Up to date.");
+        assert_eq!(package_update_status(&Ok(None), Some("")), "Up to date.");
+        // Errors shortened to first line / 160 chars.
+        assert_eq!(
+            package_update_status(&Err("boom\nsecond line".to_string()), None),
+            "boom"
+        );
+        let long = "e".repeat(300);
+        let shortened = short_error(&long);
+        assert!(shortened.ends_with('…'));
+        assert_eq!(shortened.chars().count(), 161);
+    }
+
+    #[test]
+    fn fake_packages_edit_and_check_roundtrip() {
+        let mut source = FakePackagesSource::new();
+        source
+            .install("https://example.invalid/my-pkg.git", None)
+            .unwrap();
+        let id = source.packages()[0].id.clone();
+
+        source
+            .update_package(&id, "Renamed", "https://example.invalid/new.git")
+            .unwrap();
+        let packages = source.packages();
+        assert_eq!(packages[0].name, "Renamed");
+        assert_eq!(packages[0].source_url, "https://example.invalid/new.git");
+        assert_eq!(
+            packages[0].version.as_deref(),
+            Some("0.0.0-demo"),
+            "version preserved"
+        );
+
+        assert!(source.update_package(&id, " ", "https://x").is_err());
+        assert!(source.update_package(&id, "x", " ").is_err());
+        assert!(source.update_package("missing", "x", "https://x").is_err());
+        assert_eq!(
+            source.packages()[0].name,
+            "Renamed",
+            "failed edits keep values"
+        );
+
+        assert_eq!(source.check_update(&id).unwrap(), "Up to date (0.0.0-demo)");
+        source.set_check_result(&id, Ok("Update available: a → b".to_string()));
+        assert_eq!(source.check_update(&id).unwrap(), "Update available: a → b");
+        source.set_check_result(&id, Err("fetch failed".to_string()));
+        assert_eq!(source.check_update(&id).unwrap_err(), "fetch failed");
+        assert!(source.check_update("missing").is_err());
     }
 
     fn catalog_entry(id: &'static str, featured: bool) -> CatalogPackage {

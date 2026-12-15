@@ -625,6 +625,25 @@ impl PackageRepo for Store {
         Ok(())
     }
 
+    fn update_package(&self, package: &Package) -> DomainResult<()> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let updated = conn
+            .execute(
+                "UPDATE packages SET name = ?1, source_url = ?2, version = ?3 WHERE id = ?4",
+                rusqlite::params![
+                    package.name,
+                    package.source_url,
+                    package.version,
+                    package.id.to_string(),
+                ],
+            )
+            .map_err(storage_err)?;
+        if updated == 0 {
+            return Err(not_found("package", package.id));
+        }
+        Ok(())
+    }
+
     fn list_packages(&self) -> DomainResult<Vec<Package>> {
         let conn = self.conn.lock().expect("store mutex poisoned");
         let mut stmt = conn

@@ -44,6 +44,8 @@ use settings_model::SettingsSource;
 use tasks_model::TasksSource;
 use updates::{PackagesSource, UpdatesSource};
 
+pub use app::WatcherInit;
+
 /// Which page the window opens on (sm-app maps `--activate <action>`
 /// here; normal launch = `Library`, which defers to the persisted
 /// last page — explicit actions override it). `Snap` opens Library
@@ -84,6 +86,8 @@ pub enum InitialAction {
 ///     Box::new(store_source::StoreCommandsSource::new(store.clone())),
 ///     Box::new(store_source::StorePackagesSource::new(store.clone(), git, dest_root)),
 ///     Box::new(store_source::StoreSettingsSource::new(store.clone(), portal_available)),
+///     Some(sm_ui::WatcherInit { roots: vec![] }), // empty = derive from projects
+///     Arc::new(sm_platform::XdgOpener::with_std_runner()),
 ///     snap,
 ///     sm_ui::InitialAction::Library,
 ///     clipboard,
@@ -101,6 +105,8 @@ pub fn run(
     commands_source: Box<dyn CommandsSource>,
     packages_source: Box<dyn PackagesSource>,
     window_source: Box<dyn SettingsSource>,
+    watcher: Option<WatcherInit>,
+    opener: Arc<dyn sm_domain::OpenerPort>,
     snap: Arc<dyn SnapSource>,
     initial: InitialAction,
     clipboard: Arc<dyn sm_domain::ClipboardPort>,
@@ -117,5 +123,7 @@ pub fn run(
         snap,
         initial,
         clipboard,
+        watcher,
+        opener,
     });
 }

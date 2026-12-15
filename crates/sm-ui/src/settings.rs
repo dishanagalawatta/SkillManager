@@ -19,7 +19,9 @@
 //! holds view state only (project/task caches mirror the sources and
 //! are refreshed after every mutation).
 
+use std::cell::RefCell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gtk4::prelude::*;
@@ -36,6 +38,9 @@ use crate::settings_model::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SettingsOutput {
     Toast(String),
+    /// Project roots changed (add/remove): the shell rebuilds its
+    /// filesystem watcher with the new root set.
+    ProjectsChanged(Vec<PathBuf>),
 }
 use crate::tasks_model::{TaskRow, TasksSource};
 
@@ -69,6 +74,104 @@ pub enum SettingsMsg {
     /// Appearance changed elsewhere (Ctrl+T cycle): sync dropdown.
     AppearanceChanged(String),
     CopyDiagnostics,
+    /// Shortcuts editor: "Rebind" armed for this action key.
+    ShortcutRebindClicked(String),
+    /// Shortcuts editor: per-row reset to the default trigger.
+    ShortcutResetClicked(String),
+    /// Shortcuts editor: reset every action to its default.
+    ShortcutResetAllClicked,
+    /// Key capture produced a trigger for the armed action.
+    ShortcutCaptured(String, String),
+    /// Key capture cancelled (Esc).
+    ShortcutCaptureCancelled,
+    /// Accent dropdown changed (index into ACCENT_NAMES).
+    AccentSelected(u32),
+    /// Font "Apply" clicked (reads the entry).
+    FontApplyClicked,
+    /// Font "Reset" clicked.
+    FontResetClicked,
+    /// "Export report…" clicked (opens the save dialog).
+    ExportReportClicked,
+    /// Save dialog confirmed: (path, report text captured at click).
+    ReportSaveRequested(PathBuf, String),
+}
+
+/// Convert a captured key event to a GTK trigger string
+/// (`"<Control>f"`, `"<Alt>2"`, `"F5"`), or `None` when the key
+/// cannot form a binding: modifier-only keys, Escape (the cancel
+/// key — the caller handles it before calling), unknown keys, and
+/// plain unmodified letters/digits (typing must keep working).
+/// Pure apart from gdk keyval table lookups (which skip the
+/// main-thread assert, so this is headless-testable).
+pub fn trigger_string(
+    keyval: gtk4::gdk::Key,
+    modifiers: gtk4::gdk::ModifierType,
+) -> Option<String> {
+    use gtk4::gdk::{Key, ModifierType};
+    if keyval == Key::Escape {
+        return None;
+    }
+    if matches!(
+        keyval,
+        Key::Control_L
+            | Key::Control_R
+            | Key::Alt_L
+            | Key::Alt_R
+            | Key::Shift_L
+            | Key::Shift_R
+            | Key::Super_L
+            | Key::Super_R
+            | Key::Meta_L
+            | Key::Meta_R
+            | Key::Caps_Lock
+            | Key::ISO_Left_Tab
+    ) {
+        return None;
+    }
+    let raw_name = keyval.name()?.to_string();
+    let (name, shift_implied) = if raw_name.chars().count() == 1 {
+        let c = raw_name.chars().next().unwrap();
+        if c.is_ascii_uppercase() {
+            (c.to_lowercase().to_string(), true)
+        } else {
+            (raw_name.clone(), false)
+        }
+    } else {
+        (raw_name, false)
+    };
+    let control = modifiers.contains(ModifierType::CONTROL_MASK);
+    let alt = modifiers.contains(ModifierType::ALT_MASK);
+    let super_key = modifiers.contains(ModifierType::SUPER_MASK);
+    let shift_held = modifiers.contains(ModifierType::SHIFT_MASK);
+    let alphabetic = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphabetic());
+    let include_shift = (shift_held || shift_implied) && (alphabetic || name.chars().count() > 1);
+    if !control && !alt && !super_key && !include_shift {
+        // Plain letters/digits would hijack typing; specials (F5,
+        // Return, …) are allowed bare.
+        let plain_alphanumeric = name.chars().count() == 1
+            && name
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphanumeric());
+        if plain_alphanumeric {
+            return None;
+        }
+    }
+    let mut out = String::new();
+    if control {
+        out.push_str("<Control>");
+    }
+    if alt {
+        out.push_str("<Alt>");
+    }
+    if super_key {
+        out.push_str("<Super>");
+    }
+    if include_shift {
+        out.push_str("<Shift>");
+    }
+    out.push_str(&name);
+    Some(out)
 }
 
 pub struct Settings {
@@ -97,6 +200,11 @@ pub struct Settings {
     assign_dropdown: gtk4::DropDown,
     collection_entry: gtk4::Entry,
     appearance_dropdown: gtk4::DropDown,
+    accent_dropdown: gtk4::DropDown,
+    font_entry: gtk4::Entry,
+    shortcuts_list: gtk4::ListBox,
+    /// Armed rebind action (shared with the key-capture controller).
+    capture_armed: Rc<RefCell<Option<String>>>,
     // Diagnostics group row values (computed at init).
     diag_schema: String,
     diag_projects: String,
@@ -108,6 +216,18 @@ pub struct Settings {
 }
 
 impl Settings {
+    /// Current project root paths (watcher rebuild payload).
+    fn project_paths(&self) -> Vec<PathBuf> {
+        self.projects
+            .iter()
+            .map(|p| PathBuf::from(&p.path))
+            .collect()
+    }
+
+    fn emit_projects_changed(&self, sender: &ComponentSender<Self>) {
+        let _ = sender.output(SettingsOutput::ProjectsChanged(self.project_paths()));
+    }
+
     fn refresh_projects(&mut self, sender: &relm4::Sender<SettingsMsg>) {
         self.projects = self.source.projects();
         fill_projects(&self.projects_list, &self.projects, sender);
@@ -172,6 +292,26 @@ impl Settings {
             None => Vec::new(),
         };
         fill_members(&self.members_list, &members, sender);
+    }
+
+    /// Current shortcut rows: (action_key, label, stored trigger).
+    fn shortcut_rows_snapshot(&self) -> Vec<(String, String, String)> {
+        crate::settings_model::SHORTCUT_ACTIONS
+            .iter()
+            .map(|(key, label, _)| {
+                (
+                    key.to_string(),
+                    label.to_string(),
+                    self.source.shortcut(key),
+                )
+            })
+            .collect()
+    }
+
+    fn refresh_shortcuts(&mut self, sender: &relm4::Sender<SettingsMsg>) {
+        let rows = self.shortcut_rows_snapshot();
+        let armed = self.capture_armed.borrow().clone();
+        fill_shortcuts(&self.shortcuts_list, &rows, armed.as_deref(), sender);
     }
 }
 
@@ -438,6 +578,91 @@ fn fill_tasks_dropdown(dropdown: &gtk4::DropDown, projects: &[ProjectRow], selec
     }
 }
 
+/// One shortcuts-editor row: action label, current binding (or
+/// "Press keys…" while armed), Rebind + Reset buttons.
+fn shortcut_row_widget(
+    action_key: &str,
+    label: &str,
+    trigger: &str,
+    armed: bool,
+    sender: &relm4::Sender<SettingsMsg>,
+) -> gtk4::ListBoxRow {
+    let content = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    content.set_margin_start(12);
+    content.set_margin_end(12);
+    content.set_margin_top(6);
+    content.set_margin_bottom(6);
+
+    let name_label = gtk4::Label::new(Some(label));
+    name_label.set_xalign(0.0);
+    name_label.set_hexpand(true);
+    name_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    name_label.add_css_class("sm-skill-name");
+    content.append(&name_label);
+
+    let binding_text = if armed {
+        "Press keys… (Esc cancels)".to_string()
+    } else {
+        crate::settings_model::shortcut_label(trigger)
+    };
+    let binding_label = gtk4::Label::new(Some(binding_text.as_str()));
+    binding_label.set_xalign(0.0);
+    binding_label.add_css_class("sm-skill-detail");
+    content.append(&binding_label);
+
+    let rebind_button = gtk4::Button::new();
+    rebind_button.set_label(if armed { "Press keys…" } else { "Rebind" });
+    rebind_button.set_valign(gtk4::Align::Center);
+    if armed {
+        rebind_button.add_css_class("suggested-action");
+    }
+    let rebind_accessible = format!("Rebind {label}");
+    rebind_button.set_tooltip_text(Some(&rebind_accessible));
+    rebind_button.update_property(&[gtk4::accessible::Property::Label(&rebind_accessible)]);
+    let rebind_key = action_key.to_string();
+    let rebind_sender = sender.clone();
+    rebind_button.connect_clicked(move |_| {
+        rebind_sender.emit(SettingsMsg::ShortcutRebindClicked(rebind_key.clone()));
+    });
+    content.append(&rebind_button);
+
+    let reset_button = gtk4::Button::new();
+    reset_button.set_label("Reset");
+    reset_button.set_valign(gtk4::Align::Center);
+    let reset_accessible = format!("Reset {label} shortcut to default");
+    reset_button.set_tooltip_text(Some(&reset_accessible));
+    reset_button.update_property(&[gtk4::accessible::Property::Label(&reset_accessible)]);
+    let reset_key = action_key.to_string();
+    let reset_sender = sender.clone();
+    reset_button.connect_clicked(move |_| {
+        reset_sender.emit(SettingsMsg::ShortcutResetClicked(reset_key.clone()));
+    });
+    content.append(&reset_button);
+
+    let row = gtk4::ListBoxRow::new();
+    row.set_child(Some(&content));
+    row.set_focusable(true);
+    row
+}
+
+fn fill_shortcuts(
+    list: &gtk4::ListBox,
+    rows: &[(String, String, String)],
+    armed: Option<&str>,
+    sender: &relm4::Sender<SettingsMsg>,
+) {
+    clear_list(list);
+    for (key, label, trigger) in rows {
+        list.append(&shortcut_row_widget(
+            key,
+            label,
+            trigger,
+            armed == Some(key.as_str()),
+            sender,
+        ));
+    }
+}
+
 #[relm4::component(pub)]
 impl SimpleComponent for Settings {
     type Init = SettingsInit;
@@ -552,6 +777,29 @@ impl SimpleComponent for Settings {
                                 add_css_class: "caption",
                                 add_css_class: "sm-page-subtitle",
                             },
+                            #[local_ref]
+                            accent_dropdown -> gtk::DropDown {},
+                            gtk::Box {
+                                set_orientation: gtk::Orientation::Horizontal,
+                                set_spacing: 8,
+
+                                #[local_ref]
+                                font_entry -> gtk::Entry {},
+                                gtk::Button {
+                                    set_label: "Apply font",
+                                    set_tooltip_text: Some("Apply the font family from the entry"),
+                                    connect_clicked[sender] => move |_| {
+                                        sender.input(SettingsMsg::FontApplyClicked);
+                                    },
+                                },
+                                gtk::Button {
+                                    set_label: "Reset font",
+                                    set_tooltip_text: Some("Restore the system default font"),
+                                    connect_clicked[sender] => move |_| {
+                                        sender.input(SettingsMsg::FontResetClicked);
+                                    },
+                                },
+                            },
                         },
                     },
 
@@ -574,6 +822,31 @@ impl SimpleComponent for Settings {
                                 set_tooltip_text: Some("Copy the GNOME custom-shortcut command"),
                                 connect_clicked[sender] => move |_| {
                                     sender.input(SettingsMsg::CopySnapCommand);
+                                },
+                            },
+                            gtk::Box {
+                                set_orientation: gtk::Orientation::Vertical,
+                                set_spacing: 4,
+                                #[local_ref]
+                                shortcuts_box -> gtk::ListBox {}
+                            },
+                            gtk::Box {
+                                set_orientation: gtk::Orientation::Horizontal,
+                                set_spacing: 8,
+
+                                gtk::Button {
+                                    set_label: "Reset all shortcuts",
+                                    set_tooltip_text: Some("Restore every shortcut to its default binding"),
+                                    connect_clicked[sender] => move |_| {
+                                        sender.input(SettingsMsg::ShortcutResetAllClicked);
+                                    },
+                                },
+                                gtk::Label {
+                                    set_label: "Rebound keys take effect after restarting SkillManager.",
+                                    set_xalign: 0.0,
+                                    set_wrap: true,
+                                    add_css_class: "caption",
+                                    add_css_class: "sm-page-subtitle",
                                 },
                             },
                         },
@@ -715,6 +988,14 @@ impl SimpleComponent for Settings {
                                     sender.input(SettingsMsg::CopyDiagnostics);
                                 },
                             },
+                            gtk::Button {
+                                set_label: "Export report…",
+                                set_halign: gtk::Align::Start,
+                                set_tooltip_text: Some("Save a diagnostics report bundle (includes the recent log)"),
+                                connect_clicked[sender] => move |_| {
+                                    sender.input(SettingsMsg::ExportReportClicked);
+                                },
+                            },
                         },
                     },
                 },
@@ -741,7 +1022,7 @@ impl SimpleComponent for Settings {
 
     fn init(
         init: Self::Init,
-        _root: Self::Root,
+        root: Self::Root,
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
         let projects = init.source.projects();
@@ -891,6 +1172,59 @@ impl SimpleComponent for Settings {
             dropdown
         };
 
+        // Accent dropdown (index into ACCENT_NAMES).
+        let accent_dropdown_widget = {
+            let labels: Vec<String> = crate::settings_model::ACCENT_NAMES
+                .iter()
+                .map(|name| {
+                    let mut chars = name.chars();
+                    match chars.next() {
+                        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                        None => String::new(),
+                    }
+                })
+                .collect();
+            let label_refs: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
+            let string_list = gtk4::StringList::new(&label_refs);
+            let dropdown = gtk4::DropDown::builder()
+                .model(&string_list)
+                .selected(crate::settings_model::accent_index(&init.source.accent()))
+                .build();
+            let dropdown_sender = sender.input_sender().clone();
+            dropdown.connect_notify(Some("selected"), move |dropdown, _param| {
+                dropdown_sender.emit(SettingsMsg::AccentSelected(dropdown.selected()));
+            });
+            dropdown.update_property(&[gtk4::accessible::Property::Label("Accent colour")]);
+            dropdown.set_tooltip_text(Some("Accent colour for highlights and buttons"));
+            dropdown
+        };
+
+        // Font family entry (empty = system default).
+        let font_entry_widget = gtk4::Entry::new();
+        font_entry_widget.set_placeholder_text(Some("System default"));
+        font_entry_widget.set_text(&init.source.font_family());
+        font_entry_widget.set_hexpand(true);
+        font_entry_widget.update_property(&[gtk4::accessible::Property::Label("Font family")]);
+        font_entry_widget.set_tooltip_text(Some("Font family name, e.g. Ubuntu Sans or Monospace"));
+
+        // Shortcuts editor list.
+        let capture_armed: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+        let shortcuts_box_widget = gtk4::ListBox::new();
+        shortcuts_box_widget.set_selection_mode(gtk4::SelectionMode::None);
+        {
+            let rows: Vec<(String, String, String)> = crate::settings_model::SHORTCUT_ACTIONS
+                .iter()
+                .map(|(key, label, _)| {
+                    (
+                        key.to_string(),
+                        label.to_string(),
+                        init.source.shortcut(key),
+                    )
+                })
+                .collect();
+            fill_shortcuts(&shortcuts_box_widget, &rows, None, sender.input_sender());
+        }
+
         let diagnostics_info = init.source.diagnostics();
 
         let model = Settings {
@@ -917,6 +1251,10 @@ impl SimpleComponent for Settings {
             assign_dropdown: assign_dropdown_widget.clone(),
             collection_entry: collection_entry_widget.clone(),
             appearance_dropdown: appearance_dropdown_widget.clone(),
+            accent_dropdown: accent_dropdown_widget.clone(),
+            font_entry: font_entry_widget.clone(),
+            shortcuts_list: shortcuts_box_widget.clone(),
+            capture_armed: Rc::clone(&capture_armed),
             diag_schema: diagnostics_info.schema_version.to_string(),
             diag_projects: diagnostics_info.projects.to_string(),
             diag_skills: diagnostics_info.skills.to_string(),
@@ -942,7 +1280,39 @@ impl SimpleComponent for Settings {
         let assign_project_dropdown = &assign_dropdown_widget;
         let collection_members_box = &members_list_widget;
         let appearance_dropdown = &appearance_dropdown_widget;
+        let accent_dropdown = &accent_dropdown_widget;
+        let font_entry = &font_entry_widget;
+        let shortcuts_box = &shortcuts_box_widget;
         let widgets = view_output!();
+
+        // Shortcut capture: key events anywhere on this page are
+        // offered to the armed action first (Capture phase). Escape
+        // cancels; modifier-only/unknown keys are ignored (capture
+        // stays armed); a mappable combo is emitted for the model
+        // to persist. The armed state is shared with the model.
+        {
+            let armed = Rc::clone(&capture_armed);
+            let capture_sender = sender.input_sender().clone();
+            let controller = gtk4::EventControllerKey::new();
+            controller.set_propagation_phase(gtk4::PropagationPhase::Capture);
+            controller.connect_key_pressed(move |_controller, keyval, _keycode, modifiers| {
+                let Some(action) = armed.borrow().clone() else {
+                    return gtk4::glib::Propagation::Proceed;
+                };
+                if keyval == gtk4::gdk::Key::Escape {
+                    capture_sender.emit(SettingsMsg::ShortcutCaptureCancelled);
+                    return gtk4::glib::Propagation::Stop;
+                }
+                match trigger_string(keyval, modifiers) {
+                    Some(trigger) => {
+                        capture_sender.emit(SettingsMsg::ShortcutCaptured(action, trigger));
+                        gtk4::glib::Propagation::Stop
+                    }
+                    None => gtk4::glib::Propagation::Proceed,
+                }
+            });
+            root.add_controller(controller);
+        }
 
         ComponentParts { model, widgets }
     }
@@ -978,6 +1348,7 @@ impl SimpleComponent for Settings {
                         self.refresh_projects(sender.input_sender());
                         self.refresh_tasks_projects(sender.input_sender());
                         self.refresh_collections(sender.input_sender());
+                        self.emit_projects_changed(&sender);
                     }
                     Err(error) => self.status = error,
                 }
@@ -1029,6 +1400,7 @@ impl SimpleComponent for Settings {
                 self.refresh_projects(sender.input_sender());
                 self.refresh_tasks_projects(sender.input_sender());
                 self.refresh_collections(sender.input_sender());
+                self.emit_projects_changed(&sender);
                 let _ = sender.output(SettingsOutput::Toast(self.status.clone()));
             }
             SettingsMsg::FolderPickFailed(error) => {
@@ -1179,6 +1551,214 @@ impl SimpleComponent for Settings {
                     Err(error) => format!("Copy failed: {error}"),
                 };
             }
+            SettingsMsg::ShortcutRebindClicked(action) => {
+                *self.capture_armed.borrow_mut() = Some(action);
+                self.refresh_shortcuts(sender.input_sender());
+            }
+            SettingsMsg::ShortcutCaptureCancelled => {
+                *self.capture_armed.borrow_mut() = None;
+                self.status = "Rebind cancelled.".to_string();
+                self.refresh_shortcuts(sender.input_sender());
+            }
+            SettingsMsg::ShortcutCaptured(action, trigger) => {
+                *self.capture_armed.borrow_mut() = None;
+                let label = crate::settings_model::SHORTCUT_ACTIONS
+                    .iter()
+                    .find(|(key, _, _)| *key == action.as_str())
+                    .map(|(_, label, _)| *label)
+                    .unwrap_or("Shortcut");
+                self.status = match self.source.set_shortcut(&action, &trigger) {
+                    Ok(()) => format!(
+                        "{label} set to {}.",
+                        crate::settings_model::shortcut_label(&trigger)
+                    ),
+                    Err(error) => error,
+                };
+                self.refresh_shortcuts(sender.input_sender());
+            }
+            SettingsMsg::ShortcutResetClicked(action) => {
+                if let Some(default) = crate::settings_model::default_shortcut(&action) {
+                    self.status = match self.source.set_shortcut(&action, default) {
+                        Ok(()) => format!(
+                            "Reset to {}.",
+                            crate::settings_model::shortcut_label(default)
+                        ),
+                        Err(error) => error,
+                    };
+                }
+                self.refresh_shortcuts(sender.input_sender());
+            }
+            SettingsMsg::ShortcutResetAllClicked => {
+                self.source.reset_shortcuts();
+                self.status = "All shortcuts reset to defaults.".to_string();
+                self.refresh_shortcuts(sender.input_sender());
+            }
+            SettingsMsg::AccentSelected(index) => {
+                let value = crate::settings_model::ACCENT_NAMES
+                    .get(index as usize)
+                    .copied()
+                    .unwrap_or("system");
+                match self.source.set_accent(value) {
+                    Ok(()) => {
+                        crate::theme::apply_accent(value);
+                        self.status = format!("Accent set to {value}.");
+                    }
+                    Err(error) => {
+                        self.status = error;
+                        self.accent_dropdown
+                            .set_selected(crate::settings_model::accent_index(
+                                &self.source.accent(),
+                            ));
+                    }
+                }
+            }
+            SettingsMsg::FontApplyClicked => {
+                let family = self.font_entry.text().to_string();
+                self.status = match self.source.set_font_family(&family) {
+                    Ok(()) => {
+                        crate::app::apply_font_family(&self.source.font_family());
+                        let stored = self.source.font_family();
+                        if stored.is_empty() {
+                            "Font reset to the system default.".to_string()
+                        } else {
+                            format!("Font set to {stored}.")
+                        }
+                    }
+                    Err(error) => error,
+                };
+            }
+            SettingsMsg::FontResetClicked => {
+                self.font_entry.set_text("");
+                self.status = match self.source.set_font_family("") {
+                    Ok(()) => {
+                        crate::app::apply_font_family("");
+                        "Font reset to the system default.".to_string()
+                    }
+                    Err(error) => error,
+                };
+            }
+            SettingsMsg::ExportReportClicked => {
+                let parent = self
+                    .task_entry
+                    .root()
+                    .and_then(|root| root.downcast::<gtk4::Window>().ok());
+                let dialog = gtk4::FileDialog::new();
+                dialog.set_title("Export diagnostics report");
+                dialog.set_initial_name(Some("skill-manager-report.txt"));
+                let cancellable = gtk4::gio::Cancellable::new();
+                let report = self.source.report_text();
+                let export_sender = sender.input_sender().clone();
+                dialog.save(
+                    parent.as_ref(),
+                    Some(&cancellable),
+                    move |result| match result {
+                        Ok(file) => {
+                            if let Some(path) = file.path() {
+                                export_sender
+                                    .emit(SettingsMsg::ReportSaveRequested(path, report.clone()));
+                            }
+                        }
+                        Err(error) if is_dismissed(&error) => {}
+                        Err(_) => {}
+                    },
+                );
+            }
+            SettingsMsg::ReportSaveRequested(path, text) => {
+                let filename = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "report".to_string());
+                self.status = match std::fs::write(&path, &text) {
+                    Ok(()) => format!("Report saved to {filename}"),
+                    Err(error) => format!("Could not save report: {error}"),
+                };
+                let _ = sender.output(SettingsOutput::Toast(self.status.clone()));
+            }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gtk4::gdk::{Key, ModifierType};
+
+    fn key(name: &str) -> Key {
+        Key::from_name(name).unwrap_or_else(|| panic!("key name {name} must resolve"))
+    }
+
+    #[test]
+    fn trigger_string_maps_modifiers_and_main_keys() {
+        let none = ModifierType::empty();
+        let ctrl = ModifierType::CONTROL_MASK;
+        let alt = ModifierType::ALT_MASK;
+        let shift = ModifierType::SHIFT_MASK;
+        let super_key = ModifierType::SUPER_MASK;
+
+        assert_eq!(trigger_string(key("2"), alt).as_deref(), Some("<Alt>2"));
+        assert_eq!(
+            trigger_string(key("f"), ctrl).as_deref(),
+            Some("<Control>f")
+        );
+        assert_eq!(
+            trigger_string(key("t"), ctrl).as_deref(),
+            Some("<Control>t")
+        );
+        assert_eq!(trigger_string(key("F5"), none).as_deref(), Some("F5"));
+        assert_eq!(
+            trigger_string(key("F1"), shift).as_deref(),
+            Some("<Shift>F1")
+        );
+        assert_eq!(
+            trigger_string(key("q"), super_key).as_deref(),
+            Some("<Super>q")
+        );
+        assert_eq!(
+            trigger_string(key("t"), ctrl | shift).as_deref(),
+            Some("<Control><Shift>t")
+        );
+        // Uppercase keyval implies Shift (canonical lowercase base).
+        assert_eq!(
+            trigger_string(key("A"), ctrl).as_deref(),
+            Some("<Control><Shift>a")
+        );
+        assert_eq!(
+            trigger_string(key("A"), ctrl | shift).as_deref(),
+            Some("<Control><Shift>a")
+        );
+        assert_eq!(
+            trigger_string(key("space"), ctrl).as_deref(),
+            Some("<Control>space")
+        );
+        assert_eq!(
+            trigger_string(key("Prior"), ctrl).as_deref(),
+            Some("<Control>Page_Up")
+        );
+        assert_eq!(
+            trigger_string(key("Return"), ctrl).as_deref(),
+            Some("<Control>Return")
+        );
+    }
+
+    #[test]
+    fn trigger_string_rejects_unbindable_keys() {
+        let none = ModifierType::empty();
+        let ctrl = ModifierType::CONTROL_MASK;
+        // Plain typing keys without modifiers.
+        assert_eq!(trigger_string(key("a"), none), None);
+        assert_eq!(trigger_string(key("5"), none), None);
+        // Modifier-only presses.
+        assert_eq!(trigger_string(key("Control_L"), ctrl), None);
+        assert_eq!(trigger_string(key("Alt_L"), ctrl), None);
+        assert_eq!(trigger_string(key("Shift_L"), ctrl), None);
+        assert_eq!(trigger_string(key("Super_L"), ctrl), None);
+        // Escape is the capture-cancel key, never a binding here.
+        assert_eq!(trigger_string(key("Escape"), ctrl), None);
+        assert_eq!(trigger_string(key("Escape"), none), None);
+        // Shift-only letter is a real binding.
+        assert_eq!(
+            trigger_string(key("a"), ModifierType::SHIFT_MASK).as_deref(),
+            Some("<Shift>a")
+        );
     }
 }

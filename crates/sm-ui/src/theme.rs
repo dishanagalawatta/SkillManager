@@ -35,6 +35,7 @@ pub fn css() -> String {
 .sm-metadata-label { color: alpha(@view_fg_color, 0.55); font-weight: 600; }
 .sm-row-selected { background-color: alpha(@accent_color, 0.12); box-shadow: inset 3px 0 0 @accent_color; transition: background 150ms ease; }
 .sm-group-header { background-color: alpha(@view_fg_color, 0.06); }
+.sm-batch-bar { background-color: alpha(@accent_color, 0.12); border-radius: 8px; padding: 6px; }
 .sm-nav-library { color: @blue_3; }
 .sm-nav-quickcopy { color: @purple_3; }
 .sm-nav-settings { color: alpha(@view_fg_color, 0.55); }
@@ -46,6 +47,66 @@ pub fn css() -> String {
 .sm-status-icon { color: @accent_color; }
 "
     .to_string()
+}
+
+/// Accent override CSS (`@define-color` for `accent_color` +
+/// `accent_bg_color`): libadwaita 1.5's bindings expose the accent
+/// *getter* but no `set_accent_color`, so the picker applies through
+/// this dedicated provider (kept OUT of `css()` so the no-hex
+/// invariant on the main stylesheet still holds — hex lives here in
+/// `theme.rs`, the only colour-literal module, as everywhere else).
+/// Values mirror libadwaita's own accent palette (measured from the
+/// 24.04 container's stylesheet). `system`/unknown -> empty (no
+/// override; libadwaita follows the desktop). Pure.
+pub fn accent_css(value: &str) -> String {
+    let pair = match value {
+        "blue" => ("#3584e4", "#0073E5"),
+        "teal" => ("#2f7f7d", "#308280"),
+        "green" => ("#04ad75", "#03875B"),
+        "yellow" => ("#757557", "#787859"),
+        "orange" => ("#e95420", "#E95420"),
+        "pink" => ("#B34CB3", "#B34CB3"),
+        "purple" => ("#7562d7", "#7764D8"),
+        "red" => ("#DA3450", "#DA3450"),
+        "slate" => ("#637967", "#657B69"),
+        _ => return String::new(),
+    };
+    format!(
+        "@define-color accent_color {};\n@define-color accent_bg_color {};\n",
+        pair.0, pair.1
+    )
+}
+
+/// Apply (or, for `system`, remove) the accent override. The
+/// provider is replaced wholesale on every call; guarded on a
+/// display being present so headless calls are no-ops.
+pub fn apply_accent(value: &str) {
+    use std::cell::RefCell;
+    // Gtk objects are not Sync; the provider lives in thread-local
+    // storage (all callers are the UI thread by construction).
+    thread_local! {
+        static PROVIDER: RefCell<Option<gtk4::CssProvider>> = const { RefCell::new(None) };
+    }
+    let Some(display) = gtk4::gdk::Display::default() else {
+        return;
+    };
+    PROVIDER.with(|slot| {
+        let mut guard = slot.borrow_mut();
+        if let Some(old) = guard.take() {
+            gtk4::style_context_remove_provider_for_display(&display, &old);
+        }
+        let css = accent_css(value);
+        if !css.is_empty() {
+            let provider = gtk4::CssProvider::new();
+            provider.load_from_string(&css);
+            gtk4::style_context_add_provider_for_display(
+                &display,
+                &provider,
+                gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+            );
+            *guard = Some(provider);
+        }
+    });
 }
 
 /// Install the generated CSS on the default display.
@@ -123,6 +184,7 @@ mod tests {
             ".sm-metadata-label",
             ".sm-row-selected",
             ".sm-group-header",
+            ".sm-batch-bar",
             ".sm-nav-library",
             ".sm-nav-quickcopy",
             ".sm-nav-settings",
@@ -162,5 +224,33 @@ mod tests {
         // independent by design (white marks need black in BOTH
         // schemes) — hence allowed alongside the no-hex invariant.
         assert!(css.contains("background-color: black"));
+    }
+
+    #[test]
+    fn accent_css_covers_every_named_accent_and_system_is_empty() {
+        for name in [
+            "blue", "teal", "green", "yellow", "orange", "pink", "purple", "red", "slate",
+        ] {
+            let css = accent_css(name);
+            assert!(
+                css.contains("@define-color accent_color #"),
+                "{name}: {css}"
+            );
+            assert!(
+                css.contains("@define-color accent_bg_color #"),
+                "{name}: {css}"
+            );
+        }
+        assert_eq!(accent_css("system"), "");
+        assert_eq!(accent_css("bogus"), "");
+        assert_eq!(accent_css(""), "");
+        // Distinct hues per accent (the picker must visibly do something).
+        let mut seen = std::collections::BTreeSet::new();
+        for name in ["blue", "purple", "red", "green"] {
+            assert!(
+                seen.insert(accent_css(name)),
+                "{name} duplicates another accent"
+            );
+        }
     }
 }

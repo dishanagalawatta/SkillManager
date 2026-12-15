@@ -37,6 +37,8 @@ pub struct QuickSkillRow {
     pub id: String,
     pub name: String,
     pub canonical_path: String,
+    /// Owning project id (string form), if any.
+    pub project_id: Option<String>,
 }
 
 impl QuickSkillRow {
@@ -45,8 +47,98 @@ impl QuickSkillRow {
             id: id.to_string(),
             name: name.to_string(),
             canonical_path: canonical_path.to_string(),
+            project_id: None,
         }
     }
+
+    pub fn with_project(mut self, project_id: &str) -> Self {
+        self.project_id = Some(project_id.to_string());
+        self
+    }
+}
+
+/// Repo-wide sync summary for one project (Deploy overview).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SyncSummary {
+    pub project_name: String,
+    /// Names of stale skills (all of them; the UI caps the listing).
+    pub stale_names: Vec<String>,
+    pub up_to_date: usize,
+    pub missing: usize,
+}
+
+impl SyncSummary {
+    pub fn stale_count(&self) -> usize {
+        self.stale_names.len()
+    }
+}
+
+/// Fold one project's surgical-sync entries into a summary. Pure.
+pub fn summarize_sync(project_name: &str, entries: &[sm_core::git_sync::SyncEntry]) -> SyncSummary {
+    use sm_core::git_sync::SyncAction;
+    let mut summary = SyncSummary {
+        project_name: project_name.to_string(),
+        stale_names: Vec::new(),
+        up_to_date: 0,
+        missing: 0,
+    };
+    for entry in entries {
+        match entry.action {
+            SyncAction::UpToDate => summary.up_to_date += 1,
+            SyncAction::Stale => summary.stale_names.push(entry.skill.name.clone()),
+            SyncAction::MissingDest => summary.missing += 1,
+        }
+    }
+    summary
+}
+
+/// Stale skill names for display, capped at `cap` with a trailing
+/// ellipsis marker when truncated. Pure.
+pub fn sync_stale_names_text(names: &[String], cap: usize) -> String {
+    if names.len() <= cap {
+        names.join(", ")
+    } else {
+        format!("{}…", names[..cap].join(", "))
+    }
+}
+
+/// One-line repo-wide headline for the status line/toast. Pure.
+pub fn sync_overview_headline(summaries: &[SyncSummary]) -> String {
+    let stale: usize = summaries.iter().map(SyncSummary::stale_count).sum();
+    let up_to_date: usize = summaries.iter().map(|s| s.up_to_date).sum();
+    let missing: usize = summaries.iter().map(|s| s.missing).sum();
+    format!(
+        "Checked {} project(s): {stale} stale, {up_to_date} up to date, {missing} not deployed.",
+        summaries.len()
+    )
+}
+
+/// Full repo-wide overview text: one headline per project, with the
+/// stale skill names (capped at 5) listed under projects that have
+/// any. Pure.
+pub fn sync_overview_text(summaries: &[SyncSummary]) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    for summary in summaries {
+        lines.push(sync_summary_text(summary));
+        if !summary.stale_names.is_empty() {
+            lines.push(format!(
+                "  Stale: {}",
+                sync_stale_names_text(&summary.stale_names, 5)
+            ));
+        }
+    }
+    lines.join("\n")
+}
+
+/// Headline line for a project summary. Pure.
+pub fn sync_summary_text(summary: &SyncSummary) -> String {
+    format!(
+        "{}: {} stale, {} up to date, {} not deployed",
+        summary.project_name,
+        summary.stale_count(),
+        summary.up_to_date,
+        summary.missing
+    )
 }
 
 /// Data source for the QuickCopy view.
@@ -77,6 +169,10 @@ pub trait QuickCopySource {
     /// Sync status of one skill in one project, as display text
     /// (see [`sync_status_text`]).
     fn check_sync(&self, skill_id: &str, project_id: &str) -> Result<String, String>;
+
+    /// Repo-wide sync overview: one summary per project (sorted by
+    /// project name in implementations).
+    fn sync_summaries(&self) -> Vec<SyncSummary>;
 }
 
 /// One recorded fake deploy (see [`InMemoryQuickCopySource::deploys`]).
@@ -279,6 +375,23 @@ impl QuickCopySource for InMemoryQuickCopySource {
     fn check_sync(&self, _skill_id: &str, _project_id: &str) -> Result<String, String> {
         Ok("Up to date (demo)".to_string())
     }
+
+    fn sync_summaries(&self) -> Vec<SyncSummary> {
+        vec![
+            SyncSummary {
+                project_name: "dotfiles".to_string(),
+                stale_names: vec!["old-ci-scripts".to_string()],
+                up_to_date: 2,
+                missing: 1,
+            },
+            SyncSummary {
+                project_name: "monorepo".to_string(),
+                stale_names: Vec::new(),
+                up_to_date: 3,
+                missing: 0,
+            },
+        ]
+    }
 }
 
 /// DEMO seed projects (see [`InMemoryQuickCopySource`]).
@@ -299,14 +412,18 @@ pub fn demo_skills() -> BTreeMap<String, Vec<QuickSkillRow>> {
     map.insert(
         "dotfiles".to_string(),
         vec![
-            s("commit-messages"),
-            s("shell-aliases"),
-            s("git-config-helpers"),
+            s("commit-messages").with_project("dotfiles"),
+            s("shell-aliases").with_project("dotfiles"),
+            s("git-config-helpers").with_project("dotfiles"),
         ],
     );
     map.insert(
         "monorepo".to_string(),
-        vec![s("code-review"), s("test-runner"), s("release-notes")],
+        vec![
+            s("code-review").with_project("monorepo"),
+            s("test-runner").with_project("monorepo"),
+            s("release-notes"),
+        ],
     );
     map
 }
@@ -455,6 +572,86 @@ mod tests {
             sync_status_text(SyncAction::MissingDest),
             "Not deployed yet."
         );
+    }
+
+    #[test]
+    fn summarize_sync_counts_actions_and_names_stale() {
+        use sm_core::git_sync::{SyncAction, SyncEntry};
+        use sm_domain::{SkillId, SkillMeta};
+        use std::path::PathBuf;
+
+        fn entry(name: &str, action: SyncAction) -> SyncEntry {
+            SyncEntry {
+                skill: SkillMeta {
+                    id: SkillId::new(),
+                    canonical_path: PathBuf::from(format!("/src/{name}/SKILL.md")),
+                    name: name.to_string(),
+                    description: String::new(),
+                    project_id: None,
+                    version: None,
+                    tags: Vec::new(),
+                    category: String::new(),
+                },
+                source_dir: PathBuf::from(format!("/src/{name}")),
+                dest_dir: PathBuf::from(format!("/dst/{name}")),
+                action,
+            }
+        }
+
+        let entries = vec![
+            entry("alpha", SyncAction::UpToDate),
+            entry("beta", SyncAction::Stale),
+            entry("gamma", SyncAction::Stale),
+            entry("delta", SyncAction::MissingDest),
+        ];
+        let summary = summarize_sync("proj", &entries);
+        assert_eq!(summary.project_name, "proj");
+        assert_eq!(summary.stale_names, ["beta", "gamma"]);
+        assert_eq!(summary.stale_count(), 2);
+        assert_eq!(summary.up_to_date, 1);
+        assert_eq!(summary.missing, 1);
+        assert_eq!(
+            sync_summary_text(&summary),
+            "proj: 2 stale, 1 up to date, 1 not deployed"
+        );
+        // Empty plan -> zeroed summary, no panic.
+        let empty = summarize_sync("zero", &[]);
+        assert_eq!(empty.stale_count(), 0);
+        assert_eq!(empty.up_to_date + empty.missing, 0);
+    }
+
+    #[test]
+    fn sync_overview_text_caps_stale_listing_and_headline_totals() {
+        let many: Vec<String> = (0..7).map(|i| format!("skill-{i}")).collect();
+        let summaries = vec![
+            SyncSummary {
+                project_name: "dotfiles".to_string(),
+                stale_names: many,
+                up_to_date: 2,
+                missing: 1,
+            },
+            SyncSummary {
+                project_name: "monorepo".to_string(),
+                stale_names: Vec::new(),
+                up_to_date: 3,
+                missing: 0,
+            },
+        ];
+        let text = sync_overview_text(&summaries);
+        assert!(text.contains("dotfiles: 7 stale, 2 up to date, 1 not deployed"));
+        // Capped at 5 names + ellipsis; skill-5/6 not listed.
+        assert!(
+            text.contains("skill-0, skill-1, skill-2, skill-3, skill-4…"),
+            "{text}"
+        );
+        assert!(!text.contains("skill-5"), "{text}");
+        assert!(text.contains("monorepo: 0 stale, 3 up to date, 0 not deployed"));
+        assert_eq!(
+            sync_overview_headline(&summaries),
+            "Checked 2 project(s): 7 stale, 5 up to date, 1 not deployed."
+        );
+        assert_eq!(sync_stale_names_text(&[], 5), "");
+        assert_eq!(sync_stale_names_text(&["a".to_string()], 5), "a");
     }
 
     #[test]

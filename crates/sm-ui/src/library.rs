@@ -36,11 +36,12 @@ use relm4::adw::prelude::*;
 use relm4::prelude::*;
 
 use sm_core::formats::{ClientKind, format_reference};
-use sm_domain::ClipboardPort;
+use sm_domain::{ClipboardPort, OpenerPort};
 
 use crate::library_model::{
     HEADER_ID_PREFIX, LibraryFilterState, LibraryRow, LibrarySource, SnapSource,
-    apply_library_filters, grouped_rows, secondary_text, sort_mode_from_index, write_snap,
+    apply_library_filters, batch_bar_visible, batch_count_text, batch_star_state, grouped_rows,
+    secondary_text, sort_mode_from_index, write_snap,
 };
 
 /// Initialisation payload: the data source the view reads through,
@@ -50,6 +51,8 @@ pub struct LibraryInit {
     pub source: Box<dyn LibrarySource>,
     pub clipboard: Arc<dyn ClipboardPort>,
     pub snap: Arc<dyn SnapSource>,
+    /// Opens/reveals skill files in the desktop file manager.
+    pub opener: Arc<dyn OpenerPort>,
 }
 
 #[derive(Debug)]
@@ -58,6 +61,19 @@ pub enum LibraryMsg {
     SearchChanged(String),
     /// `GtkSingleSelection` moved (keyboard or pointer); `None` = no row.
     SelectRow(Option<String>),
+    /// Multi-selection changed: non-header row ids, in display order
+    /// (empty = nothing selected). The inspector shows the first.
+    SelectionChanged(Vec<String>),
+    /// Batch bar: star every selected skill.
+    BatchStarAll,
+    /// Batch bar: archive every selected skill.
+    BatchArchive,
+    /// Batch bar: copy one plain-path reference per selected skill.
+    BatchCopyReferences,
+    /// Batch bar: clear the whole selection.
+    BatchClear,
+    /// Inspector "Reveal in Files" clicked.
+    RevealInFiles,
     /// Inspector Star toggle flipped to the carried value.
     StarToggled(bool),
     /// Inspector Archive toggle flipped to the carried value.
@@ -136,6 +152,29 @@ pub fn inspector_body_text(body: Option<String>) -> String {
 /// props, and the auto-selected first row emits no SelectRow).
 pub fn fetch_inspector_body(source: &dyn LibrarySource, selected_id: Option<&str>) -> String {
     inspector_body_text(selected_id.and_then(|id| source.skill_body(id)))
+}
+
+/// Inspector References line: comma-joined names (empty when none,
+/// which hides the section). Pure.
+pub fn references_text(names: &[String]) -> String {
+    names.join(", ")
+}
+
+/// Status line for a reveal attempt. Pure.
+pub fn reveal_status(path: &str, result: &Result<(), String>) -> String {
+    match result {
+        Ok(()) => format!("Revealed: {path}"),
+        Err(error) => format!("Reveal failed: {error}"),
+    }
+}
+
+/// Batch "Copy references" payload: one Claude-Code-format (plain
+/// path) reference per row, one per line. Pure.
+pub fn batch_references_text(rows: &[LibraryRow]) -> String {
+    rows.iter()
+        .map(|row| format_reference(&row.name, &row.path, ClientKind::ClaudeCode))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 pub fn snapshot_for(row: Option<&LibraryRow>) -> InspectorSnapshot {
@@ -230,6 +269,61 @@ pub fn row_kind(id: &str) -> DisplayRowKind {
     } else {
         DisplayRowKind::Skill
     }
+}
+
+/// Aspect-fit rect `(x, y, w, h)` of an `img_w×img_h` image centred
+/// in an `area_w×area_h` widget allocation (GtkPicture keeps aspect
+/// ratio, letterboxing the remainder). Pure.
+pub fn fit_rect(area_w: f64, area_h: f64, img_w: i32, img_h: i32) -> (f64, f64, f64, f64) {
+    if area_w <= 0.0 || area_h <= 0.0 || img_w <= 0 || img_h <= 0 {
+        return (0.0, 0.0, 0.0, 0.0);
+    }
+    let scale = (area_w / img_w as f64).min(area_h / img_h as f64);
+    let w = img_w as f64 * scale;
+    let h = img_h as f64 * scale;
+    ((area_w - w) / 2.0, (area_h - h) / 2.0, w, h)
+}
+
+/// Map a widget point to image fractions (0..1, clamped), accounting
+/// for the letterboxed [`fit_rect`]. Pure.
+pub fn widget_point_to_fraction(
+    px: f64,
+    py: f64,
+    area_w: f64,
+    area_h: f64,
+    img_w: i32,
+    img_h: i32,
+) -> (f64, f64) {
+    let (x, y, w, h) = fit_rect(area_w, area_h, img_w, img_h);
+    if w <= 0.0 || h <= 0.0 {
+        return (0.0, 0.0);
+    }
+    (
+        ((px - x) / w).clamp(0.0, 1.0),
+        ((py - y) / h).clamp(0.0, 1.0),
+    )
+}
+
+/// Normalised fractional rect between two fraction points. Pure.
+pub fn fraction_rect_between(a: (f64, f64), b: (f64, f64)) -> (f64, f64, f64, f64) {
+    let x = a.0.min(b.0);
+    let y = a.1.min(b.1);
+    (x, y, (a.0 - b.0).abs(), (a.1 - b.1).abs())
+}
+
+/// Mutable snap-dialog edit state shared by the dialog's closures:
+/// the CURRENT image bytes/dims (post-crop/redact buffers replace
+/// these, and Save uses them) plus redaction rects as fractions of
+/// the current image dims. Cropping resets rects (fractions would
+/// otherwise point at the wrong pixels); redaction keeps dims.
+struct SnapEditState {
+    bytes: Option<Vec<u8>>,
+    width: i32,
+    height: i32,
+    rects: Vec<(f64, f64, f64, f64)>,
+    drag: Option<(f64, f64, f64, f64)>,
+    drag_start_frac: Option<(f64, f64)>,
+    drag_start_widget: Option<(f64, f64)>,
 }
 
 /// Pure selection restoration for a rebuilt display list: keep the
@@ -341,6 +435,7 @@ pub struct Library {
     source: Box<dyn LibrarySource>,
     clipboard: Arc<dyn ClipboardPort>,
     snap: Arc<dyn SnapSource>,
+    opener: Arc<dyn OpenerPort>,
     /// Kept for the snap dialog's transient parent lookup.
     search_entry: gtk4::SearchEntry,
     /// Full row set, shared with the list factory's bind closure so rows
@@ -352,9 +447,14 @@ pub struct Library {
     filtered_rows: Vec<LibraryRow>,
     filter: LibraryFilterState,
     selected_id: Option<String>,
+    /// All selected skill ids (display order, headers excluded).
+    /// `selected_id` is the first of these (the inspector subject).
+    selected_ids: Vec<String>,
+    /// Batch-bar count line (see `batch_count_text`).
+    batch_text: String,
     /// Filtered subset only (`StringObject` per row id) — see module docs.
     store: gtk4::gio::ListStore,
-    selection: gtk4::SingleSelection,
+    selection: gtk4::MultiSelection,
     // Inspector snapshot fields, watched by the view.
     inspector_name: String,
     inspector_path: String,
@@ -371,6 +471,8 @@ pub struct Library {
     inspector_body: String,
     /// Pango-markup rendering of `inspector_body` (markdown-lite).
     inspector_markup: String,
+    /// Inspector References line (empty hides the section).
+    inspector_references: String,
     copy_status: String,
     /// Icon+label toggles built imperatively (bindings have no
     /// always-show-image on ToggleButton); synced in `sync_inspector`.
@@ -430,6 +532,23 @@ impl Library {
         inspector_visible(self.selected_id.as_deref())
     }
 
+    /// Batch bar visibility (genuine multi-selection only).
+    fn show_batch_bar(&self) -> bool {
+        batch_bar_visible(self.selected_ids.len())
+    }
+
+    fn sync_batch_text(&mut self) {
+        self.batch_text = batch_count_text(self.selected_ids.len());
+    }
+
+    /// Live rows for the current selection (unknown ids skipped).
+    fn batch_rows(&self) -> Vec<LibraryRow> {
+        self.selected_ids
+            .iter()
+            .filter_map(|id| self.row_by_id(id))
+            .collect()
+    }
+
     /// Refresh the inspector snapshot fields from the selected row.
     ///
     /// `programmatic_echo` is true for selection/search-driven syncs: if a
@@ -477,6 +596,12 @@ impl Library {
         // search rebuild, Refresh) via `fetch_inspector_body`.
         self.inspector_body = fetch_inspector_body(&*self.source, self.selected_id.as_deref());
         self.inspector_markup = markdown_to_markup(&self.inspector_body);
+        // References: same single-source recompute on every sync.
+        let references = match &self.selected_id {
+            Some(id) => self.source.references_for(id),
+            None => Vec::new(),
+        };
+        self.inspector_references = references_text(&references);
     }
 
     fn refresh_rows(&mut self) {
@@ -506,21 +631,35 @@ impl Library {
             .collect();
         self.store.splice(0, old_len, &items);
 
-        let desired = restored_position(&display, self.selected_id.as_deref());
+        // Restore the multi-selection: previously selected skill ids
+        // that are still visible, else the single restored row (the
+        // pre-multi-selection behaviour). Headers are never restored.
+        let mut desired_ids: Vec<String> = self
+            .selected_ids
+            .iter()
+            .filter(|id| {
+                display
+                    .iter()
+                    .any(|r| &r.id == *id && !r.id.starts_with(HEADER_ID_PREFIX))
+            })
+            .cloned()
+            .collect();
+        if desired_ids.is_empty()
+            && let Some(pos) = restored_position(&display, self.selected_id.as_deref())
+        {
+            desired_ids.push(display[pos].id.clone());
+        }
+        self.selected_id = desired_ids.first().cloned();
+        self.selected_ids = desired_ids.clone();
         self.filtered_rows = display;
 
-        match desired {
-            Some(pos) => {
-                let id = self.filtered_rows[pos].id.clone();
-                self.selected_id = Some(id);
-                if self.selection.selected() != pos as u32 {
-                    self.selection.set_selected(pos as u32);
-                }
-            }
-            None => {
-                self.selected_id = None;
+        self.selection.unselect_all();
+        for id in &desired_ids {
+            if let Some(pos) = self.filtered_rows.iter().position(|r| &r.id == id) {
+                self.selection.select_item(pos as u32, false);
             }
         }
+        self.sync_batch_text();
     }
 
     /// Re-bind one visible row in place (star/archived changed) without
@@ -627,7 +766,172 @@ impl Library {
         picture.set_visible(false);
         picture.set_hexpand(true);
         picture.set_vexpand(true);
-        content.append(&picture);
+
+        // Shared edit state (see SnapEditState): current bytes/dims
+        // + fractional redaction rects, read by every closure below.
+        let edit_state: Rc<RefCell<SnapEditState>> = Rc::new(RefCell::new(SnapEditState {
+            bytes: None,
+            width: 0,
+            height: 0,
+            rects: Vec::new(),
+            drag: None,
+            drag_start_frac: None,
+            drag_start_widget: None,
+        }));
+
+        // Redaction drawing layer over the picture.
+        let draw_area = gtk4::DrawingArea::new();
+        draw_area.set_hexpand(true);
+        draw_area.set_vexpand(true);
+        {
+            let state = Rc::clone(&edit_state);
+            draw_area.set_draw_func(move |_area, cr, width, height| {
+                let state = state.borrow();
+                if state.width <= 0 || state.height <= 0 {
+                    return;
+                }
+                let (fx, fy, fw, fh) =
+                    fit_rect(width as f64, height as f64, state.width, state.height);
+                if fw <= 0.0 || fh <= 0.0 {
+                    return;
+                }
+                let mut all: Vec<(f64, f64, f64, f64)> = state.rects.clone();
+                if let Some(drag) = state.drag {
+                    all.push(drag);
+                }
+                for (rx, ry, rw, rh) in all {
+                    cr.rectangle(fx + rx * fw, fy + ry * fh, rw * fw, rh * fh);
+                    cr.set_source_rgba(0.0, 0.0, 0.0, 0.35);
+                    let _ = cr.fill_preserve();
+                    cr.set_source_rgba(1.0, 0.25, 0.25, 0.95);
+                    cr.set_line_width(2.0);
+                    let _ = cr.stroke();
+                }
+            });
+        }
+        {
+            let state = Rc::clone(&edit_state);
+            let area_for_gesture = draw_area.clone();
+            let gesture = gtk4::GestureDrag::new();
+            {
+                let state = Rc::clone(&state);
+                let area = area_for_gesture.clone();
+                gesture.connect_drag_begin(move |_gesture, start_x, start_y| {
+                    let (img_w, img_h) = {
+                        let s = state.borrow();
+                        (s.width, s.height)
+                    };
+                    let frac = widget_point_to_fraction(
+                        start_x,
+                        start_y,
+                        area.width() as f64,
+                        area.height() as f64,
+                        img_w,
+                        img_h,
+                    );
+                    let mut s = state.borrow_mut();
+                    s.drag_start_frac = Some(frac);
+                    s.drag_start_widget = Some((start_x, start_y));
+                    s.drag = Some((frac.0, frac.1, 0.0, 0.0));
+                    area.queue_draw();
+                });
+            }
+            {
+                let state = Rc::clone(&state);
+                let area = area_for_gesture.clone();
+                gesture.connect_drag_update(move |_gesture, offset_x, offset_y| {
+                    let mut s = state.borrow_mut();
+                    let (Some(start_frac), Some((start_wx, start_wy))) =
+                        (s.drag_start_frac, s.drag_start_widget)
+                    else {
+                        return;
+                    };
+                    let frac = widget_point_to_fraction(
+                        start_wx + offset_x,
+                        start_wy + offset_y,
+                        area.width() as f64,
+                        area.height() as f64,
+                        s.width,
+                        s.height,
+                    );
+                    s.drag = Some(fraction_rect_between(start_frac, frac));
+                    drop(s);
+                    area.queue_draw();
+                });
+            }
+            {
+                let state = Rc::clone(&state);
+                let area = area_for_gesture;
+                gesture.connect_drag_end(move |_gesture, _offset_x, _offset_y| {
+                    let mut s = state.borrow_mut();
+                    if let Some(rect) = s.drag.take()
+                        && rect.2 > 0.004
+                        && rect.3 > 0.004
+                    {
+                        s.rects.push(rect);
+                    }
+                    s.drag_start_frac = None;
+                    s.drag_start_widget = None;
+                    drop(s);
+                    area.queue_draw();
+                });
+            }
+            draw_area.add_controller(gesture);
+        }
+
+        let overlay = gtk4::Overlay::new();
+        overlay.set_child(Some(&picture));
+        overlay.add_overlay(&draw_area);
+        overlay.set_visible(false);
+        overlay.set_hexpand(true);
+        overlay.set_vexpand(true);
+        content.append(&overlay);
+
+        // Crop spinboxes (X/Y/Width/Height px, full-frame on capture).
+        fn crop_spin(accessible: &str, tooltip: &str) -> gtk4::SpinButton {
+            let adjustment = gtk4::Adjustment::new(0.0, 0.0, 100_000.0, 1.0, 10.0, 0.0);
+            let spin = gtk4::SpinButton::new(Some(&adjustment), 1.0, 0);
+            spin.set_tooltip_text(Some(tooltip));
+            spin.update_property(&[gtk4::accessible::Property::Label(accessible)]);
+            spin
+        }
+        let crop_x = crop_spin("Crop x", "Crop left edge in pixels");
+        let crop_y = crop_spin("Crop y", "Crop top edge in pixels");
+        let crop_w = crop_spin("Crop width", "Crop width in pixels");
+        let crop_h = crop_spin("Crop height", "Crop height in pixels");
+        let crop_button = gtk4::Button::new();
+        crop_button.set_label("Apply crop");
+        crop_button.set_sensitive(false);
+        crop_button.set_tooltip_text(Some("Crop the capture to the entered region"));
+        let redact_button = gtk4::Button::new();
+        redact_button.set_label("Redact marks");
+        redact_button.set_sensitive(false);
+        redact_button.set_tooltip_text(Some("Fill every drawn rectangle with black"));
+        let clear_marks_button = gtk4::Button::new();
+        clear_marks_button.set_label("Clear marks");
+        clear_marks_button.set_sensitive(false);
+        clear_marks_button.set_tooltip_text(Some("Remove all drawn rectangles"));
+
+        let crop_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        for (caption, spin) in [
+            ("X", &crop_x),
+            ("Y", &crop_y),
+            ("Width", &crop_w),
+            ("Height", &crop_h),
+        ] {
+            let caption_label = gtk4::Label::new(Some(caption));
+            caption_label.add_css_class("caption");
+            caption_label.add_css_class("sm-page-subtitle");
+            crop_row.append(&caption_label);
+            crop_row.append(spin);
+        }
+        crop_row.append(&crop_button);
+        content.append(&crop_row);
+
+        let redact_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        redact_row.append(&redact_button);
+        redact_row.append(&clear_marks_button);
+        content.append(&redact_row);
 
         let status = gtk4::Label::new(None);
         status.set_xalign(0.0);
@@ -637,12 +941,18 @@ impl Library {
         status.set_visible(false);
         content.append(&status);
 
-        let captured: Rc<RefCell<Option<Vec<u8>>>> = Rc::new(RefCell::new(None));
-
         let save_button = gtk4::Button::new();
         save_button.set_label("Save & copy image");
         save_button.set_sensitive(false);
         save_button.set_tooltip_text(Some("Save the capture into the project and copy it"));
+
+        /// Refresh the picture from the current edit-state bytes.
+        fn refresh_picture(picture: &gtk4::Picture, bytes: &[u8]) -> Result<(), String> {
+            let texture = gtk4::gdk::Texture::from_bytes(&gtk4::glib::Bytes::from(bytes))
+                .map_err(|e| format!("Could not display capture: {e}"))?;
+            picture.set_paintable(Some(&texture));
+            Ok(())
+        }
 
         let capture_button = gtk4::Button::new();
         capture_button.set_label("Capture screen");
@@ -651,19 +961,45 @@ impl Library {
             let snap = Arc::clone(&self.snap);
             let picture = picture.clone();
             let placeholder = placeholder.clone();
+            let overlay = overlay.clone();
             let status = status.clone();
             let save_button = save_button.clone();
-            let captured = Rc::clone(&captured);
+            let crop_button = crop_button.clone();
+            let redact_button = redact_button.clone();
+            let clear_marks_button = clear_marks_button.clone();
+            let crop_x = crop_x.clone();
+            let crop_y = crop_y.clone();
+            let crop_w = crop_w.clone();
+            let crop_h = crop_h.clone();
+            let state = Rc::clone(&edit_state);
             let output_sender = output_sender.clone();
             capture_button.connect_clicked(move |_| match snap.capture_png() {
                 Ok(bytes) => {
                     match gtk4::gdk::Texture::from_bytes(&gtk4::glib::Bytes::from(&bytes[..])) {
                         Ok(texture) => {
+                            let (tw, th) = (texture.width(), texture.height());
                             picture.set_paintable(Some(&texture));
                             picture.set_visible(true);
+                            overlay.set_visible(true);
                             placeholder.set_visible(false);
                             save_button.set_sensitive(true);
-                            *captured.borrow_mut() = Some(bytes);
+                            crop_button.set_sensitive(true);
+                            redact_button.set_sensitive(true);
+                            clear_marks_button.set_sensitive(true);
+                            crop_x.set_value(0.0);
+                            crop_y.set_value(0.0);
+                            crop_w.set_value(tw as f64);
+                            crop_h.set_value(th as f64);
+                            {
+                                let mut s = state.borrow_mut();
+                                s.bytes = Some(bytes);
+                                s.width = tw;
+                                s.height = th;
+                                s.rects.clear();
+                                s.drag = None;
+                                s.drag_start_frac = None;
+                                s.drag_start_widget = None;
+                            }
                             set_status(&status, "Capture ready.");
                         }
                         Err(error) => {
@@ -677,6 +1013,129 @@ impl Library {
                     set_status(&status, &error);
                     output_sender.emit(LibraryOutput::Toast(error));
                 }
+            });
+        }
+
+        // Apply crop: replaces the current buffer, resets marks.
+        {
+            let picture = picture.clone();
+            let status = status.clone();
+            let crop_x = crop_x.clone();
+            let crop_y = crop_y.clone();
+            let crop_w = crop_w.clone();
+            let crop_h = crop_h.clone();
+            let draw_area = draw_area.clone();
+            let state = Rc::clone(&edit_state);
+            crop_button.connect_clicked(move |_| {
+                let (bytes, img_w, img_h) = {
+                    let s = state.borrow();
+                    (s.bytes.clone(), s.width, s.height)
+                };
+                let Some(bytes) = bytes else {
+                    set_status(&status, "No capture yet — capture the screen first.");
+                    return;
+                };
+                let requested = (
+                    crop_x.value() as i32,
+                    crop_y.value() as i32,
+                    crop_w.value() as i32,
+                    crop_h.value() as i32,
+                );
+                let clamped = crate::library_model::clamp_crop(
+                    img_w,
+                    img_h,
+                    requested.0,
+                    requested.1,
+                    requested.2,
+                    requested.3,
+                );
+                match crate::library_model::crop_image(&bytes, requested) {
+                    Ok(new_bytes) => {
+                        if let Err(error) = refresh_picture(&picture, &new_bytes) {
+                            set_status(&status, &error);
+                            return;
+                        }
+                        {
+                            let mut s = state.borrow_mut();
+                            s.bytes = Some(new_bytes);
+                            s.width = clamped.2;
+                            s.height = clamped.3;
+                            s.rects.clear();
+                            s.drag = None;
+                            s.drag_start_frac = None;
+                            s.drag_start_widget = None;
+                        }
+                        crop_x.set_value(0.0);
+                        crop_y.set_value(0.0);
+                        crop_w.set_value(clamped.2 as f64);
+                        crop_h.set_value(clamped.3 as f64);
+                        draw_area.queue_draw();
+                        set_status(&status, &format!("Cropped to {}×{}.", clamped.2, clamped.3));
+                    }
+                    Err(error) => set_status(&status, &error),
+                }
+            });
+        }
+
+        // Redact: black-fill every drawn rect in the current buffer.
+        {
+            let picture = picture.clone();
+            let status = status.clone();
+            let draw_area = draw_area.clone();
+            let state = Rc::clone(&edit_state);
+            redact_button.connect_clicked(move |_| {
+                let (bytes, rects_px) = {
+                    let s = state.borrow();
+                    let px: Vec<(i32, i32, i32, i32)> = s
+                        .rects
+                        .iter()
+                        .map(|r| crate::library_model::fraction_rect_to_px(*r, s.width, s.height))
+                        .collect();
+                    (s.bytes.clone(), px)
+                };
+                let Some(bytes) = bytes else {
+                    set_status(&status, "No capture yet — capture the screen first.");
+                    return;
+                };
+                if rects_px.is_empty() {
+                    set_status(&status, "Draw a rectangle on the image first.");
+                    return;
+                }
+                match crate::library_model::apply_redactions(&bytes, &rects_px) {
+                    Ok(new_bytes) => {
+                        if let Err(error) = refresh_picture(&picture, &new_bytes) {
+                            set_status(&status, &error);
+                            return;
+                        }
+                        {
+                            let mut s = state.borrow_mut();
+                            s.bytes = Some(new_bytes);
+                            s.rects.clear();
+                            s.drag = None;
+                        }
+                        draw_area.queue_draw();
+                        set_status(&status, "Redactions applied.");
+                    }
+                    Err(error) => set_status(&status, &error),
+                }
+            });
+        }
+
+        // Clear marks: drop drawn rects (image untouched).
+        {
+            let status = status.clone();
+            let draw_area = draw_area.clone();
+            let state = Rc::clone(&edit_state);
+            clear_marks_button.connect_clicked(move |_| {
+                {
+                    let mut s = state.borrow_mut();
+                    s.rects.clear();
+                    s.drag = None;
+                    s.drag_start_frac = None;
+                    s.drag_start_widget = None;
+                }
+                draw_area.queue_draw();
+                set_status(&status, "Marks cleared.");
             });
         }
 
@@ -696,14 +1155,14 @@ impl Library {
         };
 
         {
-            let captured = Rc::clone(&captured);
+            let state = Rc::clone(&edit_state);
             let clipboard = Arc::clone(&self.clipboard);
             let dropdown = dropdown.clone();
             let status = status.clone();
             let options = options.clone();
             let output_sender = output_sender.clone();
             save_button.connect_clicked(move |_| {
-                let Some(bytes) = captured.borrow().clone() else {
+                let Some(bytes) = state.borrow().bytes.clone() else {
                     set_status(&status, "No capture yet — capture the screen first.");
                     return;
                 };
@@ -826,7 +1285,7 @@ fn labelled_toggle(
 fn build_list_view(
     rows: Rc<RefCell<Vec<LibraryRow>>>,
     display: &[LibraryRow],
-) -> (gtk4::ListView, gtk4::SingleSelection, gtk4::gio::ListStore) {
+) -> (gtk4::ListView, gtk4::MultiSelection, gtk4::gio::ListStore) {
     let store = gtk4::gio::ListStore::new::<gtk4::StringObject>();
     for row in display {
         store.append(&gtk4::StringObject::new(&row.id));
@@ -993,7 +1452,7 @@ fn build_list_view(
         }
     });
 
-    let selection = gtk4::SingleSelection::new(store.clone().into());
+    let selection = gtk4::MultiSelection::new(store.clone().into());
     let list_view = gtk4::ListView::new(Some(selection.clone()), Some(factory));
     // Stock GtkListView keyboard navigation (arrows/Home/End/PageUp/Down)
     // once focused; make sure it can take focus.
@@ -1073,6 +1532,56 @@ impl SimpleComponent for Library {
                 sort_dropdown -> gtk::DropDown {},
                 #[local_ref]
                 group_toggle -> gtk::ToggleButton {},
+            },
+
+            // Multi-select batch bar (shown only for >1 selection).
+            gtk::Revealer {
+                set_transition_type: gtk::RevealerTransitionType::SlideUp,
+                set_transition_duration: 200,
+                #[watch]
+                set_reveal_child: model.show_batch_bar(),
+
+                #[wrap(Some)]
+                set_child = &gtk::Box {
+                    set_orientation: gtk::Orientation::Horizontal,
+                    set_spacing: 8,
+                    add_css_class: "sm-batch-bar",
+
+                    gtk::Label {
+                        #[watch]
+                        set_label: &model.batch_text,
+                        set_xalign: 0.0,
+                        add_css_class: "sm-skill-name",
+                    },
+                    gtk::Button {
+                        set_label: "Star all",
+                        set_tooltip_text: Some("Star every selected skill"),
+                        connect_clicked[sender] => move |_| {
+                            sender.input(LibraryMsg::BatchStarAll);
+                        },
+                    },
+                    gtk::Button {
+                        set_label: "Archive",
+                        set_tooltip_text: Some("Archive every selected skill"),
+                        connect_clicked[sender] => move |_| {
+                            sender.input(LibraryMsg::BatchArchive);
+                        },
+                    },
+                    gtk::Button {
+                        set_label: "Copy references",
+                        set_tooltip_text: Some("Copy one reference per selected skill, one per line"),
+                        connect_clicked[sender] => move |_| {
+                            sender.input(LibraryMsg::BatchCopyReferences);
+                        },
+                    },
+                    gtk::Button {
+                        set_label: "Clear",
+                        set_tooltip_text: Some("Clear the selection"),
+                        connect_clicked[sender] => move |_| {
+                            sender.input(LibraryMsg::BatchClear);
+                        },
+                    },
+                },
             },
 
             gtk::Box {
@@ -1289,6 +1798,29 @@ impl SimpleComponent for Library {
                                 },
                             },
 
+                            // References (hidden when the skill file
+                            // references nothing).
+                            gtk::Box {
+                                set_orientation: gtk::Orientation::Vertical,
+                                set_spacing: 2,
+                                #[watch]
+                                set_visible: !model.inspector_references.is_empty(),
+
+                                gtk::Label {
+                                    set_label: "References",
+                                    set_xalign: 0.0,
+                                    add_css_class: "caption",
+                                    add_css_class: "sm-page-subtitle",
+                                },
+                                gtk::Label {
+                                    #[watch]
+                                    set_label: &model.inspector_references,
+                                    set_xalign: 0.0,
+                                    set_wrap: true,
+                                    set_selectable: true,
+                                },
+                            },
+
                             gtk::Separator {},
 
                             // Imperative icon+label toggles (see
@@ -1304,6 +1836,27 @@ impl SimpleComponent for Library {
                                 set_tooltip_text: Some("Copy a reference to this skill"),
                                 connect_clicked[sender] => move |_| {
                                     sender.input(LibraryMsg::CopyReference);
+                                },
+                            },
+                            gtk::Button {
+                                set_tooltip_text: Some("Show this skill in the file manager"),
+                                connect_clicked[sender] => move |_| {
+                                    sender.input(LibraryMsg::RevealInFiles);
+                                },
+                                #[wrap(Some)]
+                                set_child = &gtk::Box {
+                                    set_orientation: gtk::Orientation::Horizontal,
+                                    set_spacing: 8,
+                                    set_halign: gtk::Align::Center,
+
+                                    gtk::Image {
+                                        set_icon_name: Some("folder-symbolic"),
+                                        set_valign: gtk::Align::Center,
+                                        set_accessible_role: gtk::AccessibleRole::Presentation,
+                                    },
+                                    gtk::Label {
+                                        set_label: "Reveal in Files",
+                                    },
                                 },
                             },
                             gtk::Label {
@@ -1480,11 +2033,21 @@ impl SimpleComponent for Library {
         // #[watch] when the auto-selected first row emits nothing.
         let initial_inspector_body = fetch_inspector_body(&*init.source, selected_id.as_deref());
         let initial_inspector_markup = markdown_to_markup(&initial_inspector_body);
+        // Born-with-correct references + batch text, same reason.
+        let initial_references = references_text(
+            &selected_id
+                .as_deref()
+                .map(|id| init.source.references_for(id))
+                .unwrap_or_default(),
+        );
+        let initial_selected_ids: Vec<String> = selected_id.iter().cloned().collect();
+        let initial_batch_text = batch_count_text(initial_selected_ids.len());
 
         let mut model = Library {
             source: init.source,
             clipboard: init.clipboard,
             snap: init.snap,
+            opener: init.opener,
             // Replaced with the real search entry after `view_output!`.
             search_entry: gtk4::SearchEntry::new(),
             rows,
@@ -1492,6 +2055,8 @@ impl SimpleComponent for Library {
             filtered_rows,
             filter: initial_filter,
             selected_id,
+            selected_ids: initial_selected_ids,
+            batch_text: initial_batch_text,
             store,
             selection,
             inspector_name: snapshot.name,
@@ -1509,6 +2074,7 @@ impl SimpleComponent for Library {
             // with the real preview, not the placeholder.
             inspector_body: initial_inspector_body,
             inspector_markup: initial_inspector_markup,
+            inspector_references: initial_references,
             copy_status: String::new(),
             star_toggle: star_toggle_widget.clone(),
             archive_toggle: archive_toggle_widget.clone(),
@@ -1518,25 +2084,32 @@ impl SimpleComponent for Library {
             expected_archive_echoes: VecDeque::new(),
         };
 
-        // Selection -> message. `selected` is a GObject property on
-        // GtkSingleSelection; position == INVALID means "no selection".
+        // Selection -> message. Read through the selection's own model
+        // so the closure captures only the (Send) message sender.
+        // Category headers are filtered here: they may toggle in the
+        // widget, but they never enter the selection ids (counts,
+        // batch ops and the inspector all key off skill ids only).
         let selection_sender = sender.input_sender().clone();
         model
             .selection
-            .connect_notify(Some("selected"), move |selection, _param| {
-                let position = selection.selected();
-                let id = if position == gtk4::INVALID_LIST_POSITION {
-                    None
-                } else {
-                    // Read the id through the selection's own model so the
-                    // closure captures only the (Send) message sender.
-                    selection
-                        .model()
-                        .and_then(|list_model| list_model.item(position))
-                        .and_then(|item| item.downcast::<gtk4::StringObject>().ok())
-                        .map(|id_object| id_object.string().to_string())
-                };
-                selection_sender.emit(LibraryMsg::SelectRow(id));
+            .connect_selection_changed(move |selection, _position, _n_items| {
+                let mut ids: Vec<String> = Vec::new();
+                if let Some(list_model) = selection.model() {
+                    for position in 0..list_model.n_items() {
+                        if !selection.is_selected(position) {
+                            continue;
+                        }
+                        if let Some(id) = list_model
+                            .item(position)
+                            .and_then(|item| item.downcast::<gtk4::StringObject>().ok())
+                            .map(|id_object| id_object.string().to_string())
+                            && !id.starts_with(HEADER_ID_PREFIX)
+                        {
+                            ids.push(id);
+                        }
+                    }
+                }
+                selection_sender.emit(LibraryMsg::SelectionChanged(ids));
             });
 
         // Imperative decorative widgets (icon tiles) handed to the
@@ -1584,8 +2157,8 @@ impl SimpleComponent for Library {
 
         // Pre-select the first row so the inspector opens populated
         // (subject to the empty-library case, where the placeholder shows).
-        if model.selected_id.is_some() {
-            model.selection.set_selected(0);
+        if let Some(pos) = restored_position(&model.filtered_rows, model.selected_id.as_deref()) {
+            model.selection.select_item(pos as u32, false);
             model.sync_inspector(true);
         }
 
@@ -1610,8 +2183,93 @@ impl SimpleComponent for Library {
                     return;
                 }
                 self.selected_id = id.filter(|id| self.row_by_id(id).is_some());
+                self.selected_ids = self.selected_id.iter().cloned().collect();
+                self.sync_batch_text();
                 self.copy_status.clear();
                 self.sync_inspector(true);
+            }
+            LibraryMsg::SelectionChanged(ids) => {
+                // Headers already filtered by the signal extraction;
+                // re-check against live rows for safety. The inspector
+                // shows the FIRST selected skill (display order).
+                let new_ids: Vec<String> = ids
+                    .into_iter()
+                    .filter(|id| !id.starts_with(HEADER_ID_PREFIX) && self.row_by_id(id).is_some())
+                    .collect();
+                // Rebuild echoes carry the ids rebuild_store already
+                // restored: keep the status line those paths set.
+                if new_ids != self.selected_ids {
+                    self.copy_status.clear();
+                    self.selected_ids = new_ids;
+                    self.selected_id = self.selected_ids.first().cloned();
+                }
+                self.sync_batch_text();
+                self.sync_inspector(true);
+            }
+            LibraryMsg::BatchStarAll => {
+                let rows = self.batch_rows();
+                if rows.is_empty() {
+                    self.copy_status = "No skills selected.".to_string();
+                } else if batch_star_state(&rows) {
+                    self.copy_status = "All selected skills are already starred.".to_string();
+                } else {
+                    let count = rows.len();
+                    for row in &rows {
+                        self.source.set_starred(&row.id, true);
+                    }
+                    self.refresh_rows();
+                    self.rebuild_store();
+                    self.copy_status = format!("Starred {count} skills.");
+                }
+                self.sync_inspector(true);
+                let _ = sender.output(LibraryOutput::Toast(self.copy_status.clone()));
+            }
+            LibraryMsg::BatchArchive => {
+                let rows = self.batch_rows();
+                if rows.is_empty() {
+                    self.copy_status = "No skills selected.".to_string();
+                } else {
+                    let count = rows.len();
+                    for row in &rows {
+                        self.source.set_archived(&row.id, true);
+                    }
+                    self.refresh_rows();
+                    self.rebuild_store();
+                    self.copy_status = format!("Archived {count} skills.");
+                }
+                self.sync_inspector(true);
+                let _ = sender.output(LibraryOutput::Toast(self.copy_status.clone()));
+            }
+            LibraryMsg::BatchCopyReferences => {
+                let rows = self.batch_rows();
+                if rows.is_empty() {
+                    self.copy_status = "No skills selected.".to_string();
+                } else {
+                    let text = batch_references_text(&rows);
+                    self.copy_status = match self.clipboard.set_text(&text) {
+                        Ok(()) => format!("Copied {} references.", rows.len()),
+                        Err(error) => format!("Copy failed: {error}"),
+                    };
+                }
+                let _ = sender.output(LibraryOutput::Toast(self.copy_status.clone()));
+            }
+            LibraryMsg::BatchClear => {
+                self.selection.unselect_all();
+                self.selected_ids.clear();
+                self.selected_id = None;
+                self.sync_batch_text();
+                self.copy_status.clear();
+                self.sync_inspector(true);
+            }
+            LibraryMsg::RevealInFiles => {
+                if let Some(row) = self.selected_row() {
+                    let result = self
+                        .opener
+                        .reveal(std::path::Path::new(&row.path))
+                        .map_err(|e| e.to_string());
+                    self.copy_status = reveal_status(&row.path, &result);
+                }
+                let _ = sender.output(LibraryOutput::Toast(self.copy_status.clone()));
             }
             LibraryMsg::StarToggled(starred) => self.set_starred(starred),
             LibraryMsg::ArchiveToggled(archived) => self.set_archived(archived),
@@ -1912,6 +2570,60 @@ mod tests {
         assert_eq!(restored_position(&[], Some("a")), None);
         assert_eq!(restored_position(&[header("Data")], Some("a")), None);
         assert_eq!(restored_position(&display, None), Some(0));
+    }
+
+    #[test]
+    fn references_text_and_reveal_status() {
+        assert_eq!(references_text(&[]), "");
+        assert_eq!(
+            references_text(&["alpha".to_string(), "beta".to_string()]),
+            "alpha, beta"
+        );
+        assert_eq!(
+            reveal_status("/x/SKILL.md", &Ok(())),
+            "Revealed: /x/SKILL.md"
+        );
+        assert_eq!(
+            reveal_status("/x", &Err("nope".to_string())),
+            "Reveal failed: nope"
+        );
+    }
+
+    #[test]
+    fn batch_references_text_one_plain_path_per_line() {
+        let rows = vec![skill("a"), skill("b")];
+        // ClaudeCode format = canonical path verbatim, one per line.
+        assert_eq!(batch_references_text(&rows), "/x\n/x");
+        assert_eq!(batch_references_text(&[]), "");
+    }
+
+    #[test]
+    fn fit_rect_and_fraction_mapping() {
+        // Wide image in square area: letterboxed top/bottom.
+        assert_eq!(fit_rect(200.0, 200.0, 100, 50), (0.0, 50.0, 200.0, 100.0));
+        // Tall image: letterboxed left/right.
+        assert_eq!(fit_rect(200.0, 200.0, 50, 100), (50.0, 0.0, 100.0, 200.0));
+        assert_eq!(fit_rect(0.0, 100.0, 50, 100), (0.0, 0.0, 0.0, 0.0));
+        assert_eq!(fit_rect(100.0, 100.0, 0, 0), (0.0, 0.0, 0.0, 0.0));
+
+        // Centre of the fitted image -> (0.5, 0.5).
+        assert_eq!(
+            widget_point_to_fraction(100.0, 100.0, 200.0, 200.0, 100, 50),
+            (0.5, 0.5)
+        );
+        // Letterbox area clamps to the edge.
+        assert_eq!(
+            widget_point_to_fraction(100.0, 10.0, 200.0, 200.0, 100, 50),
+            (0.5, 0.0)
+        );
+        assert_eq!(
+            widget_point_to_fraction(999.0, 999.0, 200.0, 200.0, 100, 50),
+            (1.0, 1.0)
+        );
+
+        let rect = fraction_rect_between((0.8, 0.2), (0.2, 0.6));
+        assert!((rect.0 - 0.2).abs() < 1e-9 && (rect.1 - 0.2).abs() < 1e-9);
+        assert!((rect.2 - 0.6).abs() < 1e-9 && (rect.3 - 0.4).abs() < 1e-9);
     }
 
     #[test]
