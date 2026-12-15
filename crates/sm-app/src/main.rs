@@ -151,7 +151,10 @@ fn init_logging() -> Option<tracing_appender::non_blocking::WorkerGuard> {
 
 fn main() -> Result<()> {
     let _log_guard = init_logging();
-    tracing::info!(version = env!("CARGO_PKG_VERSION"), "skill-manager starting");
+    tracing::info!(
+        version = env!("CARGO_PKG_VERSION"),
+        "skill-manager starting"
+    );
     let cli = Cli::parse();
     match cli.command {
         Some(Command::Doctor) => doctor(),
