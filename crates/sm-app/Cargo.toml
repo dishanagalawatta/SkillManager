@@ -64,6 +64,16 @@ suggests = ["ydotool"]
 assets = [
     ["target/release/skill-manager", "usr/bin/skill-manager", "755"],
     ["../../packaging/linux/skill-manager.desktop", "usr/share/applications/app.skillmanager.SkillManager.desktop", "644"],
-    ["../../assets/brand/logo.png", "usr/share/icons/hicolor/512x512/apps/app.skillmanager.SkillManager.png", "644"],
+    # Icon set rendered from assets/brand/logo.svg (rsvg-convert) at exact
+    # hicolor sizes. Do NOT install the 3551px master here: icon themes
+    # downscale per-size renditions cleanly, the oversized master shimmers.
+    ["../../packaging/linux/icons/hicolor/16x16/apps/app.skillmanager.SkillManager.png", "usr/share/icons/hicolor/16x16/apps/app.skillmanager.SkillManager.png", "644"],
+    ["../../packaging/linux/icons/hicolor/24x24/apps/app.skillmanager.SkillManager.png", "usr/share/icons/hicolor/24x24/apps/app.skillmanager.SkillManager.png", "644"],
+    ["../../packaging/linux/icons/hicolor/32x32/apps/app.skillmanager.SkillManager.png", "usr/share/icons/hicolor/32x32/apps/app.skillmanager.SkillManager.png", "644"],
+    ["../../packaging/linux/icons/hicolor/48x48/apps/app.skillmanager.SkillManager.png", "usr/share/icons/hicolor/48x48/apps/app.skillmanager.SkillManager.png", "644"],
+    ["../../packaging/linux/icons/hicolor/64x64/apps/app.skillmanager.SkillManager.png", "usr/share/icons/hicolor/64x64/apps/app.skillmanager.SkillManager.png", "644"],
+    ["../../packaging/linux/icons/hicolor/128x128/apps/app.skillmanager.SkillManager.png", "usr/share/icons/hicolor/128x128/apps/app.skillmanager.SkillManager.png", "644"],
+    ["../../packaging/linux/icons/hicolor/256x256/apps/app.skillmanager.SkillManager.png", "usr/share/icons/hicolor/256x256/apps/app.skillmanager.SkillManager.png", "644"],
+    ["../../packaging/linux/icons/hicolor/512x512/apps/app.skillmanager.SkillManager.png", "usr/share/icons/hicolor/512x512/apps/app.skillmanager.SkillManager.png", "644"],
     ["../../packaging/linux/app.skillmanager.SkillManager.metainfo.xml", "usr/share/metainfo/app.skillmanager.SkillManager.metainfo.xml", "644"],
 ]

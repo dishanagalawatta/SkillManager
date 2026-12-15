@@ -85,14 +85,15 @@ recorded as `CARGO_DEB_VERSION` in `testing/Dockerfile.package`.
 |---|---|
 | built binary | `/usr/bin/skill-manager` |
 | `packaging/linux/skill-manager.desktop` | `/usr/share/applications/app.skillmanager.SkillManager.desktop` |
-| `assets/brand/logo.png` | `/usr/share/icons/hicolor/512x512/apps/app.skillmanager.SkillManager.png` |
+| `packaging/linux/icons/hicolor/<size>/apps/app.skillmanager.SkillManager.png` (16–512) | `/usr/share/icons/hicolor/<size>/apps/app.skillmanager.SkillManager.png` |
 | `packaging/linux/app.skillmanager.SkillManager.metainfo.xml` | `/usr/share/metainfo/app.skillmanager.SkillManager.metainfo.xml` |
 | `LICENSE` (repo root) | `/usr/share/doc/skill-manager/copyright` (via cargo-deb `license-file`) |
 
-Icon size choice: `assets/brand/logo.png` measures 3551×3947 px, which
-is ≥256 px on both axes, so it is installed under the hicolor
-`512x512/apps` path per the lane spec (cargo-deb copies the file
-as-is; the icon theme scales it).
+Icon sizes: rendered from the vector source `assets/brand/logo.svg`
+with `rsvg-convert -w <s> -h <s>` at exact hicolor sizes (16, 24, 32,
+48, 64, 128, 256, 512) into `packaging/linux/icons/`. Do not install
+the 3551×3947 master PNG into a sized slot — shells downscale it
+directly and it shimmers/pixelates; per-size renditions stay crisp.
 
 App IDs: the GTK application id is `app.skillmanager.SkillManager`
 (`crates/sm-ui`). The `.desktop` filename, `Icon=`, `StartupWMClass=`,
