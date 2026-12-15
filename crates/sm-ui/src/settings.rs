@@ -28,7 +28,9 @@ use relm4::prelude::*;
 use sm_domain::ClipboardPort;
 
 use crate::library_model::CollectionRow;
-use crate::settings_model::{ProjectRow, SNAP_COMMAND, SettingsSource, hotkey_guidance};
+use crate::settings_model::{
+    ProjectRow, SNAP_COMMAND, SettingsSource, diagnostics_text, hotkey_guidance,
+};
 
 /// Transient feedback forwarded to the shell's toast overlay.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +64,11 @@ pub enum SettingsMsg {
     AssignProjectIdxChanged(u32),
     AssignSelectedClicked,
     UnassignProject(String),
+    /// Appearance dropdown changed (index 0/1/2 = system/light/dark).
+    AppearanceSelected(u32),
+    /// Appearance changed elsewhere (Ctrl+T cycle): sync dropdown.
+    AppearanceChanged(String),
+    CopyDiagnostics,
 }
 
 pub struct Settings {
@@ -89,6 +96,15 @@ pub struct Settings {
     collections_dropdown: gtk4::DropDown,
     assign_dropdown: gtk4::DropDown,
     collection_entry: gtk4::Entry,
+    appearance_dropdown: gtk4::DropDown,
+    // Diagnostics group row values (computed at init).
+    diag_schema: String,
+    diag_projects: String,
+    diag_skills: String,
+    diag_packages: String,
+    diag_tasks: String,
+    diag_portal: String,
+    diag_db: String,
 }
 
 impl Settings {
@@ -520,6 +536,25 @@ impl SimpleComponent for Settings {
                         },
                     },
 
+                    // --- Appearance ---
+                    adw::PreferencesGroup {
+                        set_title: "Appearance",
+                        add = &gtk::Box {
+                            set_orientation: gtk::Orientation::Vertical,
+                            set_spacing: 8,
+
+                            #[local_ref]
+                            appearance_dropdown -> gtk::DropDown {},
+                            gtk::Label {
+                                set_label: "System follows your GNOME light/dark appearance. Shortcut: Ctrl+T cycles.",
+                                set_xalign: 0.0,
+                                set_wrap: true,
+                                add_css_class: "caption",
+                                add_css_class: "sm-page-subtitle",
+                            },
+                        },
+                    },
+
                     // --- Keyboard Shortcuts ---
                     adw::PreferencesGroup {
                         set_title: "Keyboard Shortcuts",
@@ -567,6 +602,118 @@ impl SimpleComponent for Settings {
                                 task_entry -> gtk::Entry {},
                                 #[local_ref]
                                 add_task_box -> gtk::Box {},
+                            },
+                        },
+                    },
+
+                    // --- Diagnostics ---
+                    adw::PreferencesGroup {
+                        set_title: "Diagnostics",
+                        add = &gtk::Box {
+                            set_orientation: gtk::Orientation::Vertical,
+                            set_spacing: 2,
+
+                            gtk::Box {
+                                set_orientation: gtk::Orientation::Horizontal,
+                                set_spacing: 8,
+                                gtk::Label {
+                                    set_label: "Schema version",
+                                    set_size_request: (130, -1),
+                                    add_css_class: "sm-metadata-label",
+                                },
+                                gtk::Label {
+                                    set_label: &model.diag_schema,
+                                    set_xalign: 0.0,
+                                },
+                            },
+                            gtk::Box {
+                                set_orientation: gtk::Orientation::Horizontal,
+                                set_spacing: 8,
+                                gtk::Label {
+                                    set_label: "Projects",
+                                    set_size_request: (130, -1),
+                                    add_css_class: "sm-metadata-label",
+                                },
+                                gtk::Label {
+                                    set_label: &model.diag_projects,
+                                    set_xalign: 0.0,
+                                },
+                            },
+                            gtk::Box {
+                                set_orientation: gtk::Orientation::Horizontal,
+                                set_spacing: 8,
+                                gtk::Label {
+                                    set_label: "Skills",
+                                    set_size_request: (130, -1),
+                                    add_css_class: "sm-metadata-label",
+                                },
+                                gtk::Label {
+                                    set_label: &model.diag_skills,
+                                    set_xalign: 0.0,
+                                },
+                            },
+                            gtk::Box {
+                                set_orientation: gtk::Orientation::Horizontal,
+                                set_spacing: 8,
+                                gtk::Label {
+                                    set_label: "Packages",
+                                    set_size_request: (130, -1),
+                                    add_css_class: "sm-metadata-label",
+                                },
+                                gtk::Label {
+                                    set_label: &model.diag_packages,
+                                    set_xalign: 0.0,
+                                },
+                            },
+                            gtk::Box {
+                                set_orientation: gtk::Orientation::Horizontal,
+                                set_spacing: 8,
+                                gtk::Label {
+                                    set_label: "Tasks",
+                                    set_size_request: (130, -1),
+                                    add_css_class: "sm-metadata-label",
+                                },
+                                gtk::Label {
+                                    set_label: &model.diag_tasks,
+                                    set_xalign: 0.0,
+                                },
+                            },
+                            gtk::Box {
+                                set_orientation: gtk::Orientation::Horizontal,
+                                set_spacing: 8,
+                                gtk::Label {
+                                    set_label: "Shortcuts portal",
+                                    set_size_request: (130, -1),
+                                    add_css_class: "sm-metadata-label",
+                                },
+                                gtk::Label {
+                                    set_label: &model.diag_portal,
+                                    set_xalign: 0.0,
+                                },
+                            },
+                            gtk::Box {
+                                set_orientation: gtk::Orientation::Horizontal,
+                                set_spacing: 8,
+                                gtk::Label {
+                                    set_label: "Database",
+                                    set_size_request: (130, -1),
+                                    add_css_class: "sm-metadata-label",
+                                },
+                                gtk::Label {
+                                    #[watch]
+                                    set_label: &model.diag_db,
+                                    set_xalign: 0.0,
+                                    set_selectable: true,
+                                    set_ellipsize: gtk::pango::EllipsizeMode::End,
+                                },
+                            },
+                            gtk::Button {
+                                set_label: "Copy diagnostics",
+                                set_halign: gtk::Align::Start,
+                                set_tooltip_text: Some("Copy a plain-text diagnostics summary"),
+                                connect_clicked[sender] => move |_| {
+                                    sender.input(SettingsMsg::CopyDiagnostics);
+                                },
                             },
                         },
                     },
@@ -723,6 +870,29 @@ impl SimpleComponent for Settings {
             fill_members(&members_list_widget, &members, sender.input_sender());
         }
 
+        // Appearance dropdown (0=system, 1=light, 2=dark).
+        let appearance_dropdown_widget = {
+            let string_list = gtk4::StringList::new(&["System", "Light", "Dark"]);
+            let initial_index = match init.source.appearance().as_str() {
+                "light" => 1,
+                "dark" => 2,
+                _ => 0,
+            };
+            let dropdown = gtk4::DropDown::builder()
+                .model(&string_list)
+                .selected(initial_index)
+                .build();
+            let dropdown_sender = sender.input_sender().clone();
+            dropdown.connect_notify(Some("selected"), move |dropdown, _param| {
+                dropdown_sender.emit(SettingsMsg::AppearanceSelected(dropdown.selected()));
+            });
+            dropdown.update_property(&[gtk4::accessible::Property::Label("Appearance")]);
+            dropdown.set_tooltip_text(Some("Light, dark, or follow the system"));
+            dropdown
+        };
+
+        let diagnostics_info = init.source.diagnostics();
+
         let model = Settings {
             source: init.source,
             tasks: init.tasks,
@@ -746,6 +916,18 @@ impl SimpleComponent for Settings {
             collections_dropdown: collections_dropdown_widget.clone(),
             assign_dropdown: assign_dropdown_widget.clone(),
             collection_entry: collection_entry_widget.clone(),
+            appearance_dropdown: appearance_dropdown_widget.clone(),
+            diag_schema: diagnostics_info.schema_version.to_string(),
+            diag_projects: diagnostics_info.projects.to_string(),
+            diag_skills: diagnostics_info.skills.to_string(),
+            diag_packages: diagnostics_info.packages.to_string(),
+            diag_tasks: diagnostics_info.tasks.to_string(),
+            diag_portal: if diagnostics_info.portal_available {
+                "available".to_string()
+            } else {
+                "unavailable".to_string()
+            },
+            diag_db: diagnostics_info.db_path.clone(),
         };
 
         let projects_box = &projects_box_widget;
@@ -759,6 +941,7 @@ impl SimpleComponent for Settings {
         let collections_dropdown = &collections_dropdown_widget;
         let assign_project_dropdown = &assign_dropdown_widget;
         let collection_members_box = &members_list_widget;
+        let appearance_dropdown = &appearance_dropdown_widget;
         let widgets = view_output!();
 
         ComponentParts { model, widgets }
@@ -955,6 +1138,46 @@ impl SimpleComponent for Settings {
                     }
                     Err(error) => self.status = error,
                 }
+            }
+            SettingsMsg::AppearanceSelected(index) => {
+                let value = ["system", "light", "dark"]
+                    .get(index as usize)
+                    .copied()
+                    .unwrap_or("system");
+                match self.source.set_appearance(value) {
+                    Ok(()) => {
+                        crate::app::apply_appearance(value);
+                        self.status = format!("Appearance set to {value}.");
+                    }
+                    Err(error) => {
+                        self.status = error;
+                        // Revert the dropdown to the stored value.
+                        let stored = self.source.appearance();
+                        let idx = match stored.as_str() {
+                            "light" => 1,
+                            "dark" => 2,
+                            _ => 0,
+                        };
+                        self.appearance_dropdown.set_selected(idx);
+                    }
+                }
+            }
+            SettingsMsg::AppearanceChanged(value) => {
+                // Changed elsewhere (Ctrl+T cycle in the shell):
+                // sync the dropdown only (already persisted/applied).
+                let idx = match value.as_str() {
+                    "light" => 1,
+                    "dark" => 2,
+                    _ => 0,
+                };
+                self.appearance_dropdown.set_selected(idx);
+            }
+            SettingsMsg::CopyDiagnostics => {
+                let text = diagnostics_text(&self.source.diagnostics());
+                self.status = match self.clipboard.set_text(&text) {
+                    Ok(()) => "Copied diagnostics.".to_string(),
+                    Err(error) => format!("Copy failed: {error}"),
+                };
             }
         }
     }

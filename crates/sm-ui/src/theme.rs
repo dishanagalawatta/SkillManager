@@ -34,6 +34,7 @@ pub fn css() -> String {
 .sm-pill-selected { background-color: @accent_bg_color; color: @accent_fg_color; transition: background 150ms ease; }
 .sm-metadata-label { color: alpha(@view_fg_color, 0.55); font-weight: 600; }
 .sm-row-selected { background-color: alpha(@accent_color, 0.12); box-shadow: inset 3px 0 0 @accent_color; transition: background 150ms ease; }
+.sm-group-header { background-color: alpha(@view_fg_color, 0.06); }
 .sm-nav-library { color: @blue_3; }
 .sm-nav-quickcopy { color: @purple_3; }
 .sm-nav-settings { color: alpha(@view_fg_color, 0.55); }
@@ -121,6 +122,7 @@ mod tests {
             ".sm-pill-selected",
             ".sm-metadata-label",
             ".sm-row-selected",
+            ".sm-group-header",
             ".sm-nav-library",
             ".sm-nav-quickcopy",
             ".sm-nav-settings",

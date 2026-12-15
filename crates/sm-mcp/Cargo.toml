@@ -20,6 +20,8 @@ tokio.workspace = true
 # schemars dep, so the `derive` feature (JsonSchema derive macro) comes
 # from here. Versions unify to one schemars 1.x build.
 schemars = { version = "1.0", features = ["derive"] }
+# Base64 for the `screenshot` tool's image content block.
+base64 = "0.23"
 # Pinned exact (=3.5.1): this lane is designed and validated against the
 # rmcp 3.5.1 API/behavior. Newer 3.x releases changed legacy-peer result
 # shaping (non-object structuredContent is dropped for pre-2026-07-28

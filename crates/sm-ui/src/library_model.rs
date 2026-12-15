@@ -33,6 +33,10 @@ pub struct LibraryRow {
     pub version: Option<String>,
     /// Skill tags from frontmatter (may be empty).
     pub tags: Vec<String>,
+    /// Frontmatter `category:` (empty = uncategorised).
+    pub category: String,
+    /// Owning project id (string form), if any — the project filter key.
+    pub project_id: Option<String>,
 }
 
 impl LibraryRow {
@@ -47,6 +51,8 @@ impl LibraryRow {
         project_name: Option<&str>,
         version: Option<&str>,
         tags: Vec<&str>,
+        category: &str,
+        project_id: Option<&str>,
     ) -> Self {
         Self {
             id: id.to_string(),
@@ -58,6 +64,8 @@ impl LibraryRow {
             project_name: project_name.map(str::to_string),
             version: version.map(str::to_string),
             tags: tags.iter().map(|t| t.to_string()).collect(),
+            category: category.to_string(),
+            project_id: project_id.map(str::to_string),
         }
     }
 }
@@ -175,6 +183,140 @@ pub fn filter_rows(rows: &[LibraryRow], query: &str) -> Vec<usize> {
         })
         .map(|(index, _)| index)
         .collect()
+}
+
+/// Sort order for the Library list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SortMode {
+    #[default]
+    Name,
+    Path,
+    Project,
+}
+
+/// Map a sort dropdown index (0=Name, 1=Path, 2=Project) to a mode.
+/// Pure.
+pub fn sort_mode_from_index(index: u32) -> SortMode {
+    match index {
+        1 => SortMode::Path,
+        2 => SortMode::Project,
+        _ => SortMode::Name,
+    }
+}
+
+/// Toggle/sort filter state for the Library list (query text and the
+/// source-side collection filter are applied separately).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LibraryFilterState {
+    pub starred_only: bool,
+    /// Archived rows hidden unless true (the P2 behavior change:
+    /// previously archived rows showed dimmed; now opt-in shown).
+    pub show_archived: bool,
+    pub project_filter: Option<String>,
+    pub sort_mode: SortMode,
+    pub group_by_category: bool,
+}
+
+/// Apply query + filter state to rows: case-insensitive substring
+/// search (same semantics as [`filter_rows`]), then starred /
+/// archived / project filters, then the requested sort. Pure —
+/// the view layer adds category header rows on top when grouping
+/// (see [`grouped_rows`]).
+pub fn apply_library_filters(
+    rows: &[LibraryRow],
+    query: &str,
+    filters: &LibraryFilterState,
+) -> Vec<LibraryRow> {
+    let needle = query.trim().to_lowercase();
+    let mut out: Vec<LibraryRow> = rows
+        .iter()
+        .filter(|row| {
+            needle.is_empty()
+                || row.name.to_lowercase().contains(&needle)
+                || row.path.to_lowercase().contains(&needle)
+                || row.description.to_lowercase().contains(&needle)
+        })
+        .filter(|row| !filters.starred_only || row.starred)
+        .filter(|row| filters.show_archived || !row.archived)
+        .filter(|row| {
+            filters
+                .project_filter
+                .as_ref()
+                .is_none_or(|pid| row.project_id.as_deref() == Some(pid.as_str()))
+        })
+        .cloned()
+        .collect();
+    match filters.sort_mode {
+        SortMode::Name => out.sort_by(|a, b| {
+            a.name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then_with(|| a.path.cmp(&b.path))
+        }),
+        SortMode::Path => out.sort_by(|a, b| a.path.cmp(&b.path)),
+        SortMode::Project => out.sort_by(|a, b| {
+            a.project_name
+                .as_deref()
+                .unwrap_or("")
+                .to_lowercase()
+                .cmp(&b.project_name.as_deref().unwrap_or("").to_lowercase())
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        }),
+    }
+    out
+}
+
+/// Id prefix marking synthetic category header rows in the grouped
+/// list (never a real skill id).
+pub const HEADER_ID_PREFIX: &str = "__header__:";
+
+/// Insert category header rows: stable-sort by (category, name) and
+/// emit a `__header__:<category>` row before each category run
+/// (empty category labels as "Uncategorised"). Pure.
+pub fn grouped_rows(rows: &[LibraryRow]) -> Vec<LibraryRow> {
+    // Sort by display label ("" -> "Uncategorised", which sorts last
+    // alphabetically among typical category names).
+    fn display_category(row: &LibraryRow) -> String {
+        if row.category.trim().is_empty() {
+            "Uncategorised".to_string()
+        } else {
+            row.category.clone()
+        }
+    }
+    let mut sorted: Vec<LibraryRow> = rows.to_vec();
+    sorted.sort_by(|a, b| {
+        display_category(a)
+            .to_lowercase()
+            .cmp(&display_category(b).to_lowercase())
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    let mut out = Vec::with_capacity(sorted.len() + 4);
+    let mut current: Option<String> = None;
+    for row in sorted {
+        let category = if row.category.trim().is_empty() {
+            "Uncategorised".to_string()
+        } else {
+            row.category.clone()
+        };
+        if current.as_deref() != Some(category.as_str()) {
+            out.push(LibraryRow {
+                id: format!("{HEADER_ID_PREFIX}{category}"),
+                name: category.clone(),
+                description: String::new(),
+                path: String::new(),
+                starred: false,
+                archived: false,
+                project_name: None,
+                version: None,
+                tags: Vec::new(),
+                category: category.clone(),
+                project_id: None,
+            });
+            current = Some(category);
+        }
+        out.push(row);
+    }
+    out
 }
 
 /// The ellipsised secondary line shown under a row's name:
@@ -472,7 +614,9 @@ pub fn demo_rows() -> Vec<LibraryRow> {
         project: Option<&str>,
         version: Option<&str>,
         tags: Vec<&str>,
+        category: &str,
     ) -> LibraryRow {
+        let project_id = project.map(|name| format!("demo-{name}"));
         LibraryRow::new(
             slug,
             slug,
@@ -483,6 +627,8 @@ pub fn demo_rows() -> Vec<LibraryRow> {
             project,
             version,
             tags,
+            category,
+            project_id.as_deref(),
         )
     }
 
@@ -495,6 +641,7 @@ pub fn demo_rows() -> Vec<LibraryRow> {
             Some("dotfiles"),
             Some("1.2.0"),
             vec!["pdf", "documents"],
+            "Documents",
         ),
         r(
             "web-research",
@@ -504,6 +651,7 @@ pub fn demo_rows() -> Vec<LibraryRow> {
             Some("monorepo"),
             None,
             vec!["research"],
+            "Research",
         ),
         r(
             "code-review",
@@ -513,6 +661,7 @@ pub fn demo_rows() -> Vec<LibraryRow> {
             Some("monorepo"),
             Some("2.0.0"),
             vec!["git", "quality"],
+            "Engineering",
         ),
         r(
             "commit-messages",
@@ -522,6 +671,7 @@ pub fn demo_rows() -> Vec<LibraryRow> {
             Some("dotfiles"),
             None,
             vec![],
+            "Engineering",
         ),
         r(
             "documentation-writing",
@@ -531,6 +681,7 @@ pub fn demo_rows() -> Vec<LibraryRow> {
             Some("monorepo"),
             Some("0.9.0"),
             vec!["docs"],
+            "Writing",
         ),
         r(
             "spreadsheet-analysis",
@@ -540,6 +691,7 @@ pub fn demo_rows() -> Vec<LibraryRow> {
             None,
             None,
             vec!["csv", "data"],
+            "Data",
         ),
         r(
             "image-generation",
@@ -549,6 +701,7 @@ pub fn demo_rows() -> Vec<LibraryRow> {
             Some("dotfiles"),
             Some("3.1.0"),
             vec!["images"],
+            "Media",
         ),
         r(
             "terminal-automation",
@@ -558,6 +711,7 @@ pub fn demo_rows() -> Vec<LibraryRow> {
             Some("dotfiles"),
             None,
             vec!["shell"],
+            "Engineering",
         ),
         r(
             "data-cleaning",
@@ -567,6 +721,7 @@ pub fn demo_rows() -> Vec<LibraryRow> {
             Some("monorepo"),
             None,
             vec!["data"],
+            "Data",
         ),
         r(
             "presentation-builder",
@@ -576,6 +731,7 @@ pub fn demo_rows() -> Vec<LibraryRow> {
             None,
             None,
             vec![],
+            "Documents",
         ),
         r(
             "email-drafting",
@@ -585,6 +741,7 @@ pub fn demo_rows() -> Vec<LibraryRow> {
             Some("dotfiles"),
             None,
             vec!["writing"],
+            "Writing",
         ),
         r(
             "legacy-web-scraper",
@@ -594,6 +751,7 @@ pub fn demo_rows() -> Vec<LibraryRow> {
             None,
             Some("0.1.0"),
             vec!["legacy"],
+            "Legacy",
         ),
         r(
             "old-ci-scripts",
@@ -603,6 +761,7 @@ pub fn demo_rows() -> Vec<LibraryRow> {
             Some("monorepo"),
             None,
             vec![],
+            "Legacy",
         ),
     ]
 }
@@ -623,6 +782,8 @@ mod tests {
                 Some("dotfiles"),
                 Some("1.0.0"),
                 vec!["pdf"],
+                "Documents",
+                Some("demo-dotfiles"),
             ),
             LibraryRow::new(
                 "b",
@@ -634,6 +795,8 @@ mod tests {
                 None,
                 None,
                 vec![],
+                "Data",
+                None,
             ),
             LibraryRow::new(
                 "c",
@@ -645,6 +808,8 @@ mod tests {
                 None,
                 None,
                 vec![],
+                "",
+                None,
             ),
         ]
     }
@@ -873,5 +1038,172 @@ mod tests {
         paste_failing.set_paste_error("ydotool unavailable");
         assert_eq!(paste_failing.paste().unwrap_err(), "ydotool unavailable");
         assert_eq!(paste_failing.paste_count(), 1);
+    }
+
+    fn filter_fixture() -> Vec<LibraryRow> {
+        vec![
+            LibraryRow::new(
+                "a",
+                "alpha",
+                "First",
+                "/zeta/alpha/SKILL.md",
+                true,
+                false,
+                Some("dotfiles"),
+                None,
+                vec![],
+                "Engineering",
+                Some("p1"),
+            ),
+            LibraryRow::new(
+                "b",
+                "beta",
+                "Second",
+                "/alpha/beta/SKILL.md",
+                false,
+                false,
+                Some("monorepo"),
+                None,
+                vec![],
+                "Data",
+                Some("p2"),
+            ),
+            LibraryRow::new(
+                "c",
+                "gamma",
+                "Third",
+                "/mid/gamma/SKILL.md",
+                false,
+                true,
+                Some("dotfiles"),
+                None,
+                vec![],
+                "Engineering",
+                Some("p1"),
+            ),
+            LibraryRow::new(
+                "d",
+                "delta",
+                "Fourth",
+                "/mid/delta/SKILL.md",
+                true,
+                true,
+                None,
+                None,
+                vec![],
+                "",
+                None,
+            ),
+        ]
+    }
+
+    fn names(rows: &[LibraryRow]) -> Vec<&str> {
+        rows.iter().map(|r| r.name.as_str()).collect()
+    }
+
+    #[test]
+    fn apply_filters_defaults_hide_archived() {
+        let rows = filter_fixture();
+        // Default state: archived hidden (P2 behavior change),
+        // name sort.
+        let out = apply_library_filters(&rows, "", &LibraryFilterState::default());
+        assert_eq!(names(&out), ["alpha", "beta"]);
+    }
+
+    #[test]
+    fn apply_filters_starred_project_and_archived_toggle() {
+        let rows = filter_fixture();
+        let starred = LibraryFilterState {
+            starred_only: true,
+            show_archived: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            names(&apply_library_filters(&rows, "", &starred)),
+            ["alpha", "delta"]
+        );
+
+        let by_project = LibraryFilterState {
+            show_archived: true,
+            project_filter: Some("p1".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            names(&apply_library_filters(&rows, "", &by_project)),
+            ["alpha", "gamma"]
+        );
+
+        let archived_shown = LibraryFilterState {
+            show_archived: true,
+            ..Default::default()
+        };
+        assert_eq!(apply_library_filters(&rows, "", &archived_shown).len(), 4);
+    }
+
+    #[test]
+    fn apply_filters_query_and_sort_modes() {
+        let rows = filter_fixture();
+        let all = LibraryFilterState {
+            show_archived: true,
+            ..Default::default()
+        };
+        // Query still applies first (substring over name/path/desc).
+        assert_eq!(
+            names(&apply_library_filters(&rows, "second", &all)),
+            ["beta"]
+        );
+        assert_eq!(
+            names(&apply_library_filters(&rows, "MID", &all)),
+            ["delta", "gamma"]
+        );
+
+        let by_path = LibraryFilterState {
+            sort_mode: SortMode::Path,
+            ..all.clone()
+        };
+        assert_eq!(
+            names(&apply_library_filters(&rows, "", &by_path)),
+            ["beta", "delta", "gamma", "alpha"],
+            "path order: /alpha/... /mid/delta /mid/gamma /zeta/..."
+        );
+
+        let by_project = LibraryFilterState {
+            sort_mode: SortMode::Project,
+            ..all.clone()
+        };
+        assert_eq!(
+            names(&apply_library_filters(&rows, "", &by_project)),
+            ["delta", "alpha", "gamma", "beta"],
+            "no-project first, then project name (dotfiles: alpha,gamma), then monorepo"
+        );
+
+        assert_eq!(sort_mode_from_index(0), SortMode::Name);
+        assert_eq!(sort_mode_from_index(1), SortMode::Path);
+        assert_eq!(sort_mode_from_index(2), SortMode::Project);
+        assert_eq!(sort_mode_from_index(99), SortMode::Name);
+    }
+
+    #[test]
+    fn grouped_rows_inserts_category_headers() {
+        let rows = filter_fixture();
+        let grouped = grouped_rows(&rows);
+        let ids: Vec<&str> = grouped.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "__header__:Data",
+                "b",
+                "__header__:Engineering",
+                "a",
+                "c",
+                "__header__:Uncategorised",
+                "d",
+            ]
+        );
+        // Header rows carry the category display name.
+        assert_eq!(grouped[0].name, "Data");
+        assert_eq!(grouped[2].name, "Engineering");
+        assert_eq!(grouped[5].name, "Uncategorised");
+        assert!(grouped_rows(&[]).is_empty());
     }
 }

@@ -1,16 +1,16 @@
 //! SkillManager GTK 4 + libadwaita + Relm4 user interface.
 //!
-//! Lane 04b/04c/04d + Stage A/B state: application shell plus all
-//! four pages — Library (search, collections filter, virtualised
-//! list, inspector with metadata + contents preview, snap-to-project
-//! dialog), QuickCopy (project dropdown, format pills, commands,
-//! deploy/sync), Settings (projects CRUD + rescan/indexing,
-//! collections, keyboard-shortcut guidance, project tasks) and
-//! Updates (version + skill packages) — all driven by injected data
-//! sources. The production sources are Store-backed
-//! (`store_source::*`, SQLite via `sm-store`); the in-memory DEMO
-//! fakes remain for tests/dev. It builds exclusively inside the
-//! Ubuntu 24.04 container (`testing/Dockerfile.ui` via
+//! All four pages are driven by injected data sources: Library
+//! (search, collections filter, filters/sort/grouping, virtualised
+//! list, inspector with metadata + markdown-lite contents, snap
+//! dialog), QuickCopy (projects, format pills with brand logos,
+//! commands, deploy/sync), Settings (projects CRUD + rescan/indexing,
+//! collections, appearance, keyboard-shortcut guidance, diagnostics,
+//! project tasks) and Updates (version + update check + skill
+//! packages incl. the built-in catalog). Production sources are
+//! Store-backed (`store_source::*`, SQLite via `sm-store`); the
+//! in-memory DEMO fakes remain for tests/dev. It builds exclusively
+//! inside the Ubuntu 24.04 container (`testing/Dockerfile.ui` via
 //! `testing/build-ui.sh`), where the GTK 4.14 / libadwaita 1.5
 //! development headers exist; the host intentionally carries no GTK
 //! headers.
@@ -44,6 +44,20 @@ use settings_model::SettingsSource;
 use tasks_model::TasksSource;
 use updates::{PackagesSource, UpdatesSource};
 
+/// Which page the window opens on (sm-app maps `--activate <action>`
+/// here; normal launch = `Library`, which defers to the persisted
+/// last page — explicit actions override it). `Snap` opens Library
+/// and immediately shows the snap dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum InitialAction {
+    #[default]
+    Library,
+    QuickCopy,
+    Settings,
+    Updates,
+    Snap,
+}
+
 /// Run the SkillManager GUI with the given page data sources and
 /// clipboard. The caller (once `sm-app` wires the default
 /// no-subcommand invocation to the UI) passes production wiring, e.g.:
@@ -68,8 +82,10 @@ use updates::{PackagesSource, UpdatesSource};
 ///     Box::new(store_source::StoreTasksSource::new(store.clone())),
 ///     Box::new(store_source::StoreSettingsSource::new(store.clone(), portal_available)),
 ///     Box::new(store_source::StoreCommandsSource::new(store.clone())),
-///     Box::new(store_source::StorePackagesSource::new(store, git, dest_root)),
+///     Box::new(store_source::StorePackagesSource::new(store.clone(), git, dest_root)),
+///     Box::new(store_source::StoreSettingsSource::new(store.clone(), portal_available)),
 ///     snap,
+///     sm_ui::InitialAction::Library,
 ///     clipboard,
 /// );
 /// ```
@@ -84,7 +100,9 @@ pub fn run(
     updates_source: Box<dyn UpdatesSource>,
     commands_source: Box<dyn CommandsSource>,
     packages_source: Box<dyn PackagesSource>,
+    window_source: Box<dyn SettingsSource>,
     snap: Arc<dyn SnapSource>,
+    initial: InitialAction,
     clipboard: Arc<dyn sm_domain::ClipboardPort>,
 ) {
     relm4::RelmApp::new("app.skillmanager.SkillManager").run::<app::App>(app::AppInit {
@@ -95,7 +113,9 @@ pub fn run(
         updates_source,
         commands_source,
         packages_source,
+        window_source,
         snap,
+        initial,
         clipboard,
     });
 }

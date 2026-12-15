@@ -69,6 +69,11 @@ impl Page {
         }
     }
 
+    /// Parse a persisted page name (see `name()`); unknown -> None.
+    pub fn from_name(name: &str) -> Option<Page> {
+        Self::ALL.iter().copied().find(|p| p.name() == name)
+    }
+
     /// Large empty-state body line shown under the heading.
     pub const fn placeholder(self) -> &'static str {
         match self {
@@ -86,11 +91,41 @@ impl Page {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum AppMsg {
     SelectPage(Page),
     /// Show a transient toast (forwarded component feedback).
     ShowToast(String),
+    /// Ctrl+F: go to Library and focus its search entry.
+    FocusSearch,
+    /// F5: refresh the Library inventory.
+    RefreshLibrary,
+    /// Ctrl+T: cycle appearance System -> Dark -> Light.
+    CycleAppearance,
+    /// Escape (global fallback): clear Library search when visible.
+    ClearSearch,
+}
+
+/// Next appearance in the Ctrl+T cycle: system -> dark -> light ->
+/// system. Unknown values reset to `system`. Pure.
+pub fn appearance_next(current: &str) -> &'static str {
+    match current {
+        "system" => "dark",
+        "dark" => "light",
+        "light" => "system",
+        _ => "system",
+    }
+}
+
+/// Apply an appearance value (`system`|`light`|`dark`) via the
+/// libadwaita style manager (unknown values follow the system).
+pub fn apply_appearance(value: &str) {
+    let scheme = match value {
+        "dark" => adw::ColorScheme::ForceDark,
+        "light" => adw::ColorScheme::ForceLight,
+        _ => adw::ColorScheme::Default,
+    };
+    adw::StyleManager::default().set_color_scheme(scheme);
 }
 
 /// Root init payload: the page data sources plus the clipboard,
@@ -105,7 +140,12 @@ pub struct AppInit {
     pub updates_source: Box<dyn crate::updates::UpdatesSource>,
     pub commands_source: Box<dyn crate::commands_model::CommandsSource>,
     pub packages_source: Box<dyn crate::updates::PackagesSource>,
+    /// Separate SettingsSource handle for window-state/appearance/
+    /// last-page persistence owned by the shell itself (the Settings
+    /// page holds its own instance over the same store).
+    pub window_source: Box<dyn crate::settings_model::SettingsSource>,
     pub snap: Arc<dyn crate::library_model::SnapSource>,
+    pub initial: crate::InitialAction,
     pub clipboard: Arc<dyn sm_domain::ClipboardPort>,
 }
 
@@ -128,6 +168,9 @@ pub struct App {
     nav_buttons: Vec<(Page, gtk4::ToggleButton)>,
     /// Toast overlay wrapping the stack (real handle assigned in init).
     toast_overlay: adw::ToastOverlay,
+    /// Shell-owned settings handle (window state, appearance, last page).
+    window_source: std::rc::Rc<std::cell::RefCell<Box<dyn crate::settings_model::SettingsSource>>>,
+    appearance: String,
 }
 
 /// Shipped app icon name (installed by the .deb into
@@ -161,6 +204,108 @@ pub fn toast_text(msg: &str) -> String {
     let mut out: String = trimmed.chars().take(110).collect();
     out.push('…');
     out
+}
+
+/// Install window keyboard shortcuts (old-app defaults): Alt+1..4
+/// page switch (QuickCopy/Library/Updates/Settings — the legacy
+/// order), Ctrl+F search focus, F5 Library refresh, Ctrl+T
+/// appearance cycle, Escape clears Library search (global fallback;
+/// the entry's own stop-search consumes Esc first when focused).
+fn install_shortcuts(root: &gtk4::Window, sender: &relm4::Sender<AppMsg>) {
+    let controller = gtk4::ShortcutController::new();
+    controller.set_scope(gtk4::ShortcutScope::Managed);
+    let shortcuts: [(&str, AppMsg); 8] = [
+        ("<Alt>1", AppMsg::SelectPage(Page::QuickCopy)),
+        ("<Alt>2", AppMsg::SelectPage(Page::Library)),
+        ("<Alt>3", AppMsg::SelectPage(Page::Updates)),
+        ("<Alt>4", AppMsg::SelectPage(Page::Settings)),
+        ("<Control>f", AppMsg::FocusSearch),
+        ("F5", AppMsg::RefreshLibrary),
+        ("<Control>t", AppMsg::CycleAppearance),
+        ("Escape", AppMsg::ClearSearch),
+    ];
+    for (trigger_str, msg) in shortcuts {
+        let Some(trigger) = gtk4::ShortcutTrigger::parse_string(trigger_str) else {
+            continue;
+        };
+        let msg_sender = sender.clone();
+        let action = gtk4::CallbackAction::new(move |_widget, _args| {
+            msg_sender.emit(msg.clone());
+            gtk4::glib::Propagation::Stop
+        });
+        controller.add_shortcut(gtk4::Shortcut::new(Some(trigger), Some(action)));
+    }
+    root.add_controller(controller);
+}
+
+/// Persist current window geometry now (synchronous).
+fn save_window_state_now(
+    window: &gtk4::Window,
+    source: &std::rc::Rc<std::cell::RefCell<Box<dyn crate::settings_model::SettingsSource>>>,
+) {
+    let _ = source.borrow_mut().save_window_state(
+        window.default_width(),
+        window.default_height(),
+        window.is_maximized(),
+    );
+}
+
+/// Debounced save: bursts of resize notifications collapse into one
+/// write 500ms after the last change.
+fn schedule_window_save(
+    window: gtk4::Window,
+    source: std::rc::Rc<std::cell::RefCell<Box<dyn crate::settings_model::SettingsSource>>>,
+    pending: std::rc::Rc<std::cell::RefCell<Option<gtk4::glib::SourceId>>>,
+) {
+    if let Some(id) = pending.borrow_mut().take() {
+        id.remove();
+    }
+    let save_window = window.clone();
+    let save_source = std::rc::Rc::clone(&source);
+    let save_pending = std::rc::Rc::clone(&pending);
+    let id = gtk4::glib::timeout_add_local_once(std::time::Duration::from_millis(500), move || {
+        save_window_state_now(&save_window, &save_source);
+        *save_pending.borrow_mut() = None;
+    });
+    *pending.borrow_mut() = Some(id);
+}
+
+impl App {
+    /// Single page-switch path (sidebar, shortcuts, outputs):
+    /// stack + sidebar sync + last-page persistence + Library
+    /// refresh-on-navigate.
+    fn select_page(&mut self, page: Page) {
+        let changed = self.page != page;
+        self.page = page;
+        // The stack name always resolves: all pages were
+        // registered in `init` before this handle was stored.
+        self.stack.set_visible_child_name(page.name());
+        let _ = self.window_source.borrow_mut().save_last_page(page.name());
+        if changed {
+            // Sync sidebar active state + accent (covers
+            // output-driven switches, e.g. Library's
+            // GoToSettings). The `changed` guard keeps the
+            // toggled->SelectPage echo from looping: the
+            // second pass finds the page unchanged.
+            for (button_page, button) in &self.nav_buttons {
+                let selected = *button_page == page;
+                button.set_active(selected);
+                if selected {
+                    button.add_css_class("sm-nav-selected");
+                } else {
+                    button.remove_css_class("sm-nav-selected");
+                }
+            }
+        }
+        if page == Page::Library {
+            // Re-read the inventory so skills indexed while on
+            // another page (e.g. Settings add/rescan) appear
+            // here without an app restart.
+            self.library
+                .sender()
+                .emit(crate::library::LibraryMsg::Refresh);
+        }
+    }
 }
 
 /// Sidebar brand header: app icon tile + name + version caption.
@@ -353,10 +498,33 @@ impl SimpleComponent for App {
 
     fn init(
         init: Self::Init,
-        _root: Self::Root,
+        root: Self::Root,
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
         crate::theme::install();
+
+        // Shell-owned settings handle + persisted appearance (applied
+        // before any page renders so first frame is already themed).
+        let window_source: std::rc::Rc<
+            std::cell::RefCell<Box<dyn crate::settings_model::SettingsSource>>,
+        > = std::rc::Rc::new(std::cell::RefCell::new(init.window_source));
+        let appearance = window_source.borrow().appearance();
+        apply_appearance(&appearance);
+
+        // Initial page: explicit InitialAction (except Library, the
+        // normal-launch default) overrides the persisted last page.
+        let explicit_page = match init.initial {
+            crate::InitialAction::Library | crate::InitialAction::Snap => None,
+            crate::InitialAction::QuickCopy => Some(Page::QuickCopy),
+            crate::InitialAction::Settings => Some(Page::Settings),
+            crate::InitialAction::Updates => Some(Page::Updates),
+        };
+        let open_snap_on_launch = matches!(init.initial, crate::InitialAction::Snap);
+        let restored_page = window_source
+            .borrow()
+            .last_page()
+            .and_then(|name| Page::from_name(&name));
+        let initial_page = explicit_page.or(restored_page).unwrap_or(Page::Library);
 
         // Lane 04b/04c/04d: launch the four real page components with
         // the injected sources/clipboard (see `AppInit`). The
@@ -409,33 +577,33 @@ impl SimpleComponent for App {
             "folder-open-symbolic",
             "sm-nav-library",
             Page::Library,
-            true,
+            initial_page == Page::Library,
             &nav_sender,
         );
         let quickcopy_btn_widget = nav_button(
             "edit-copy-symbolic",
             "sm-nav-quickcopy",
             Page::QuickCopy,
-            false,
+            initial_page == Page::QuickCopy,
             &nav_sender,
         );
         let settings_btn_widget = nav_button(
             "preferences-system-symbolic",
             "sm-nav-settings",
             Page::Settings,
-            false,
+            initial_page == Page::Settings,
             &nav_sender,
         );
         let updates_btn_widget = nav_button(
             "software-update-available-symbolic",
             "sm-nav-updates",
             Page::Updates,
-            false,
+            initial_page == Page::Updates,
             &nav_sender,
         );
 
         let mut model = App {
-            page: Page::Library,
+            page: initial_page,
             library,
             quick_copy,
             settings,
@@ -444,6 +612,8 @@ impl SimpleComponent for App {
             stack: adw::ViewStack::new(),
             toast_overlay: adw::ToastOverlay::new(),
             nav_buttons: Vec::new(),
+            window_source: std::rc::Rc::clone(&window_source),
+            appearance,
         };
 
         let brand_block = &brand_block_widget;
@@ -497,46 +667,86 @@ impl SimpleComponent for App {
             (Page::Updates, widgets.updates_btn.clone()),
         ];
 
+        // Window state restore + persistence wiring.
+        let root_window: gtk4::Window = root.clone().upcast();
+        {
+            let (stored_w, stored_h, stored_max) = window_source.borrow().window_state();
+            if let (Some(w), Some(h)) = (stored_w, stored_h) {
+                root.set_default_size(w, h);
+            }
+            if stored_max {
+                root.maximize();
+            }
+        }
+        install_shortcuts(&root_window, sender.input_sender());
+        {
+            let pending: std::rc::Rc<std::cell::RefCell<Option<gtk4::glib::SourceId>>> =
+                std::rc::Rc::new(std::cell::RefCell::new(None));
+            for property in ["default-width", "default-height", "maximized"] {
+                let window = root_window.clone();
+                let source = std::rc::Rc::clone(&window_source);
+                let pending = std::rc::Rc::clone(&pending);
+                root_window.connect_notify_local(Some(property), move |_, _| {
+                    schedule_window_save(window.clone(), source.clone(), pending.clone());
+                });
+            }
+            let source = std::rc::Rc::clone(&window_source);
+            let pending = std::rc::Rc::clone(&pending);
+            root_window.connect_close_request(move |window| {
+                if let Some(id) = pending.borrow_mut().take() {
+                    id.remove();
+                }
+                save_window_state_now(window, &source);
+                gtk4::glib::Propagation::Proceed
+            });
+        }
+
+        if open_snap_on_launch {
+            model
+                .library
+                .sender()
+                .emit(crate::library::LibraryMsg::OpenSnapDialog);
+        }
+
         ComponentParts { model, widgets }
     }
 
     fn update(&mut self, msg: Self::Input, _sender: ComponentSender<Self>) {
         match msg {
-            AppMsg::SelectPage(page) => {
-                let changed = self.page != page;
-                self.page = page;
-                // The stack name always resolves: all pages were
-                // registered in `init` before this handle was stored.
-                self.stack.set_visible_child_name(page.name());
-                if changed {
-                    // Sync sidebar active state + accent (covers
-                    // output-driven switches, e.g. Library's
-                    // GoToSettings). The `changed` guard keeps the
-                    // toggled->SelectPage echo from looping: the
-                    // second pass finds the page unchanged.
-                    for (button_page, button) in &self.nav_buttons {
-                        let selected = *button_page == page;
-                        button.set_active(selected);
-                        if selected {
-                            button.add_css_class("sm-nav-selected");
-                        } else {
-                            button.remove_css_class("sm-nav-selected");
-                        }
-                    }
-                }
-                if page == Page::Library {
-                    // Re-read the inventory so skills indexed while on
-                    // another page (e.g. Settings add/rescan) appear
-                    // here without an app restart.
-                    self.library
-                        .sender()
-                        .emit(crate::library::LibraryMsg::Refresh);
-                }
-            }
+            AppMsg::SelectPage(page) => self.select_page(page),
             AppMsg::ShowToast(text) => {
                 let toast = adw::Toast::new(&toast_text(&text));
                 toast.set_timeout(3);
                 self.toast_overlay.add_toast(toast);
+            }
+            AppMsg::FocusSearch => {
+                self.select_page(Page::Library);
+                self.library
+                    .sender()
+                    .emit(crate::library::LibraryMsg::FocusSearch);
+            }
+            AppMsg::RefreshLibrary => {
+                self.library
+                    .sender()
+                    .emit(crate::library::LibraryMsg::Refresh);
+            }
+            AppMsg::ClearSearch => {
+                if self.page == Page::Library {
+                    self.library
+                        .sender()
+                        .emit(crate::library::LibraryMsg::ClearSearch);
+                }
+            }
+            AppMsg::CycleAppearance => {
+                let next = appearance_next(&self.appearance);
+                self.appearance = next.to_string();
+                apply_appearance(next);
+                let _ = self.window_source.borrow_mut().set_appearance(next);
+                self.settings
+                    .sender()
+                    .emit(crate::settings::SettingsMsg::AppearanceChanged(
+                        next.to_string(),
+                    ));
             }
         }
     }
@@ -546,6 +756,24 @@ impl SimpleComponent for App {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn appearance_next_cycles_system_dark_light() {
+        assert_eq!(appearance_next("system"), "dark");
+        assert_eq!(appearance_next("dark"), "light");
+        assert_eq!(appearance_next("light"), "system");
+        assert_eq!(appearance_next("bogus"), "system");
+        assert_eq!(appearance_next(""), "system");
+    }
+
+    #[test]
+    fn page_from_name_round_trips() {
+        for page in Page::ALL {
+            assert_eq!(Page::from_name(page.name()), Some(page));
+        }
+        assert_eq!(Page::from_name("nope"), None);
+        assert_eq!(Page::from_name(""), None);
+    }
 
     #[test]
     fn toast_text_trims_and_clamps() {
