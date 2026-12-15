@@ -155,9 +155,14 @@ pub fn brand_icon_name(theme_has_app_icon: bool) -> (&'static str, i32) {
 fn brand_block() -> gtk4::Box {
     let root = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
     let tile = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-    tile.add_css_class("sm-icon-tile");
-    tile.set_valign(gtk4::Align::Center);
     let has_app_icon = gtk4::IconTheme::default().has_icon(BRAND_ICON_APP);
+    // Full-bleed logo carries its own background — no tile ground
+    // behind it (that would double-frame the squircle). The tile
+    // styling stays for the small symbolic fallback glyph.
+    if !has_app_icon {
+        tile.add_css_class("sm-icon-tile");
+    }
+    tile.set_valign(gtk4::Align::Center);
     let (icon_name, pixel_size) = brand_icon_name(has_app_icon);
     let icon = gtk4::Image::from_icon_name(icon_name);
     icon.set_pixel_size(pixel_size);
