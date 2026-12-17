@@ -45,6 +45,8 @@
 | [ADR-0048](docs/adr/ADR-0048-cached-view-host.md) | Cached View Host (create once, flip visibility) | Accepted | 2026-10-28 | @DIKKA |
 | [ADR-0049](docs/adr/ADR-0049-inline-task-composer.md) | Inline Task Composer with Image Attachments | Accepted | 2026-10-28 | @DIKKA |
 | [ADR-0050](docs/adr/ADR-0050-verified-in-app-self-update.md) | Verified, Consent-Gated In-App Self-Update | Accepted | 2026-10-29 | @DIKKA |
+| [ADR-0051](docs/adr/ADR-0051-rust-wayland-rewrite.md) | Rust Rewrite for Ubuntu Wayland Only | Accepted | 2026-12-14 | @DIKKA |
+| [ADR-0052](docs/adr/ADR-0052-gtk-design-system-and-view-restyle.md) | GTK Design System and View Restyle | Accepted | 2026-12-17 | @DIKKA |
 
 
 ## Template

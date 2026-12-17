@@ -19,6 +19,8 @@ use gtk4::prelude::*;
 use relm4::prelude::*;
 use sm_domain::{CatalogPackage, OpenerPort};
 
+use crate::ui_kit::{avatar_tile, icon_badge, icon_button, section_heading};
+
 /// Just enough for the version line + release check.
 pub trait UpdatesSource {
     fn app_version(&self) -> String;
@@ -37,7 +39,7 @@ pub trait UpdatesSource {
 pub fn download_status(result: &Result<String, String>) -> String {
     match result {
         Ok(name) => format!("Downloaded {name} — open it from Downloads to install"),
-        Err(error) => short_error(error),
+        Err(error) => action_error("Download failed", error),
     }
 }
 
@@ -77,7 +79,7 @@ pub fn update_check_status(result: &Result<Option<String>, String>) -> String {
     match result {
         Ok(Some(tag)) => format!("Update available: {tag}"),
         Ok(None) => "You're up to date.".to_string(),
-        Err(error) => error.clone(),
+        Err(error) => action_error("Check failed", error),
     }
 }
 
@@ -198,6 +200,26 @@ pub fn short_error(text: &str) -> String {
     }
 }
 
+/// Status text for a failed action: the failing action is named
+/// first, then the shortened error (the app already prefixes
+/// `Copy failed: …` / `Reveal failed: …` elsewhere; NN/g error
+/// guidance asks for the action and its source to be named). Pure.
+pub fn action_error(prefix: &str, error: &str) -> String {
+    format!("{prefix}: {}", short_error(error))
+}
+
+/// Inline error text for a package row whose pull failed. Pure.
+pub fn pull_row_error(error: &str) -> String {
+    action_error("Pull failed", error)
+}
+
+/// Page-level status when a package pull failed: the detail lives on
+/// the package row itself, so the page line points at it instead of
+/// repeating the paragraph. Pure.
+pub fn pull_row_summary(name: &str) -> String {
+    format!("Pull failed for {name} — details in the package row.")
+}
+
 /// Display text for a per-package update check. Pure.
 pub fn package_update_status(
     result: &Result<Option<sm_core::packages::UpdateCheck>, String>,
@@ -213,7 +235,7 @@ pub fn package_update_status(
             Some(short) if !short.is_empty() => format!("Up to date ({short})"),
             _ => "Up to date.".to_string(),
         },
-        Err(error) => short_error(error),
+        Err(error) => action_error("Check failed", error),
     }
 }
 
@@ -489,12 +511,33 @@ pub struct Updates {
     update_tag: Option<String>,
     /// Watched Download-button label (kept in step with update_tag).
     download_text: String,
+    /// Per-package inline errors (package id -> `Pull failed: …`),
+    /// rendered on the failing row instead of only in the page status.
+    row_errors: std::collections::BTreeMap<String, String>,
+    /// Per-package "update available" notices from the last check
+    /// (package id -> `Update available: …`), shown as a pill on the row.
+    row_updates: std::collections::BTreeMap<String, String>,
+    /// Footer counts (kept in step with the installed/catalog lists).
+    package_count_text: String,
+    catalog_count_text: String,
 }
 
 impl Updates {
     fn refresh_packages(&mut self, sender: &relm4::Sender<UpdatesMsg>) {
         self.package_rows = self.packages.packages();
-        fill_packages(&self.packages_list, &self.package_rows, sender);
+        self.package_count_text = format!("{} installed", self.package_rows.len());
+        let ids: Vec<String> = self.package_rows.iter().map(|p| p.id.clone()).collect();
+        self.row_errors
+            .retain(|id, _| ids.iter().any(|package_id| package_id == id));
+        self.row_updates
+            .retain(|id, _| ids.iter().any(|package_id| package_id == id));
+        fill_packages(
+            &self.packages_list,
+            &self.package_rows,
+            &self.row_errors,
+            &self.row_updates,
+            sender,
+        );
         fill_catalog(
             &self.catalog_list,
             &self.catalog_entries,
@@ -515,25 +558,36 @@ impl Updates {
         let window = gtk4::Window::new();
         window.set_title(Some("Edit package"));
         window.set_modal(true);
-        window.set_default_size(480, 220);
+        window.set_default_size(480, 320);
+        window.add_css_class("sm-dialog-window");
         if let Some(parent) = &parent {
             window.set_transient_for(Some(parent));
             window.set_destroy_with_parent(true);
         }
 
-        let content = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
-        content.set_margin_all(14);
+        let content = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+        content.add_css_class("sm-dialog-surface");
 
         let heading = gtk4::Label::new(Some("Edit package"));
         heading.set_xalign(0.0);
         heading.add_css_class("title-2");
         content.append(&heading);
 
+        let name_caption = gtk4::Label::new(Some("Package name"));
+        name_caption.set_xalign(0.0);
+        name_caption.add_css_class("sm-field-label");
+        content.append(&name_caption);
+
         let name_entry = gtk4::Entry::new();
         name_entry.set_text(&package.name);
         name_entry.set_placeholder_text(Some("Package name"));
         name_entry.update_property(&[gtk4::accessible::Property::Label("Package name")]);
         content.append(&name_entry);
+
+        let url_caption = gtk4::Label::new(Some("Source URL"));
+        url_caption.set_xalign(0.0);
+        url_caption.add_css_class("sm-field-label");
+        content.append(&url_caption);
 
         let url_entry = gtk4::Entry::new();
         url_entry.set_text(&package.source_url);
@@ -571,9 +625,12 @@ impl Updates {
             });
         }
 
+        cancel_button.add_css_class("sm-outline");
         let action_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-        action_row.append(&cancel_button);
+        action_row.set_margin_top(6);
+        cancel_button.set_hexpand(true);
         save_button.set_hexpand(true);
+        action_row.append(&cancel_button);
         action_row.append(&save_button);
         content.append(&action_row);
 
@@ -590,19 +647,27 @@ fn clear_list(list: &gtk4::ListBox) {
     }
 }
 
-/// One package row: name + `version · N skills`, trailing Remove.
+/// One package row: name + `version · N skills` (or the inline
+/// `Pull failed: …` error surface when the last pull failed), trailing
+/// row actions.
 fn package_row_widget(
     package: &PackageRow,
+    row_error: Option<&str>,
+    row_update: Option<&str>,
     sender: &relm4::Sender<UpdatesMsg>,
 ) -> gtk4::ListBoxRow {
-    let content = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let content = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
     content.set_margin_start(12);
     content.set_margin_end(12);
-    content.set_margin_top(6);
-    content.set_margin_bottom(6);
+    content.set_margin_top(8);
+    content.set_margin_bottom(8);
+
+    let avatar = avatar_tile(&package.name, 36);
+    content.append(&avatar);
 
     let text_box = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
     text_box.set_hexpand(true);
+    content.append(&text_box);
 
     let name_label = gtk4::Label::new(None);
     name_label.set_text(&package.name);
@@ -611,25 +676,43 @@ fn package_row_widget(
     name_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
     name_label.add_css_class("sm-skill-name");
 
-    let detail_label = gtk4::Label::new(None);
-    detail_label.set_text(&format!(
-        "{} · {} skills",
-        package.version.as_deref().unwrap_or("—"),
-        package.skill_count
-    ));
-    detail_label.set_xalign(0.0);
-    detail_label.set_hexpand(true);
-    detail_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-    detail_label.add_css_class("caption");
-    detail_label.add_css_class("sm-page-subtitle");
-
     text_box.append(&name_label);
-    text_box.append(&detail_label);
+    if let Some(error) = row_error {
+        let error_label = gtk4::Label::new(Some(error));
+        error_label.set_xalign(0.0);
+        error_label.set_hexpand(true);
+        error_label.set_wrap(true);
+        error_label.set_ellipsize(gtk4::pango::EllipsizeMode::None);
+        error_label.add_css_class("sm-package-error");
+        text_box.append(&error_label);
+    } else {
+        let detail_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        let detail_label = gtk4::Label::new(None);
+        detail_label.set_text(&format!(
+            "{} · {} skills",
+            package.version.as_deref().unwrap_or("—"),
+            package.skill_count
+        ));
+        detail_label.set_xalign(0.0);
+        detail_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        detail_label.add_css_class("caption");
+        detail_label.add_css_class("sm-page-subtitle");
+        detail_row.append(&detail_label);
+        if let Some(update) = row_update {
+            let badge = gtk4::Label::new(Some("Update"));
+            badge.set_valign(gtk4::Align::Center);
+            badge.add_css_class("sm-update-pill");
+            badge.set_tooltip_text(Some(update));
+            detail_row.append(&badge);
+        }
+        text_box.append(&detail_row);
+    }
 
     let is_npx = is_npx_package(&package.source_url);
     let pull_button = gtk4::Button::new();
     pull_button.set_label("Pull");
     pull_button.set_sensitive(!is_npx);
+    pull_button.add_css_class("sm-outline");
     if is_npx {
         pull_button.set_tooltip_text(Some("npx packages have no git clone to pull"));
     }
@@ -647,6 +730,7 @@ fn package_row_widget(
     let check_button = gtk4::Button::new();
     check_button.set_label("Check");
     check_button.set_sensitive(!is_npx);
+    check_button.add_css_class("sm-outline");
     if is_npx {
         check_button.set_tooltip_text(Some("npx packages have no git remote to check"));
     }
@@ -664,6 +748,7 @@ fn package_row_widget(
     let edit_button = gtk4::Button::new();
     edit_button.set_label("Edit");
     edit_button.set_valign(gtk4::Align::Center);
+    edit_button.add_css_class("sm-outline");
     let edit_accessible = format!("Edit package {}", package.name);
     edit_button.set_tooltip_text(Some(&edit_accessible));
     edit_button.update_property(&[gtk4::accessible::Property::Label(&edit_accessible)]);
@@ -677,6 +762,7 @@ fn package_row_widget(
     let remove_button = gtk4::Button::new();
     remove_button.set_label("Remove");
     remove_button.set_valign(gtk4::Align::Center);
+    remove_button.add_css_class("sm-soft-destructive");
     let accessible = format!("Remove package {}", package.name);
     remove_button.set_tooltip_text(Some(&accessible));
     remove_button.update_property(&[gtk4::accessible::Property::Label(&accessible)]);
@@ -686,23 +772,33 @@ fn package_row_widget(
         button_sender.emit(UpdatesMsg::RemovePackage(package_id.clone()));
     });
 
-    content.append(&text_box);
     content.append(&remove_button);
 
     let row = gtk4::ListBoxRow::new();
     row.set_child(Some(&content));
     row.set_focusable(true);
+    row.add_css_class("sm-card-row");
+    if row_error.is_some() {
+        row.add_css_class("sm-row-error");
+    }
     row
 }
 
 fn fill_packages(
     list: &gtk4::ListBox,
     packages: &[PackageRow],
+    row_errors: &std::collections::BTreeMap<String, String>,
+    row_updates: &std::collections::BTreeMap<String, String>,
     sender: &relm4::Sender<UpdatesMsg>,
 ) {
     clear_list(list);
     for package in packages {
-        list.append(&package_row_widget(package, sender));
+        list.append(&package_row_widget(
+            package,
+            row_errors.get(&package.id).map(String::as_str),
+            row_updates.get(&package.id).map(String::as_str),
+            sender,
+        ));
     }
 }
 
@@ -713,11 +809,14 @@ fn catalog_row_widget(
     installed: bool,
     sender: &relm4::Sender<UpdatesMsg>,
 ) -> gtk4::ListBoxRow {
-    let content = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let content = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
     content.set_margin_start(12);
     content.set_margin_end(12);
-    content.set_margin_top(6);
-    content.set_margin_bottom(6);
+    content.set_margin_top(8);
+    content.set_margin_bottom(8);
+
+    let avatar = avatar_tile(entry.display_name, 36);
+    content.append(&avatar);
 
     let text_box = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
     text_box.set_hexpand(true);
@@ -764,10 +863,8 @@ fn catalog_row_widget(
         installed_label.set_tooltip_text(Some("This package is already installed"));
         content.append(&installed_label);
     } else {
-        let install_button = gtk4::Button::new();
-        install_button.set_label("Install");
-        install_button.set_valign(gtk4::Align::Center);
-        install_button.add_css_class("suggested-action");
+        let install_button =
+            icon_button("Install", "folder-download-symbolic", &["suggested-action"]);
         let tooltip = format!("Install {} from {}", entry.display_name, entry.url);
         install_button.set_tooltip_text(Some(&tooltip));
         let accessible = format!("Install {}", entry.display_name);
@@ -787,6 +884,7 @@ fn catalog_row_widget(
     let row = gtk4::ListBoxRow::new();
     row.set_child(Some(&content));
     row.set_focusable(true);
+    row.add_css_class("sm-card-row");
     row
 }
 
@@ -821,112 +919,161 @@ impl SimpleComponent for Updates {
                 set_vexpand: true,
                 set_hexpand: true,
 
-                gtk::Box {
-                    set_orientation: gtk::Orientation::Vertical,
-                    set_spacing: 16,
-                    set_margin_all: 24,
+                adw::Clamp {
+                    set_maximum_size: 780,
+                    set_tightening_threshold: 780,
+                    set_hexpand: true,
 
-                    adw::StatusPage {
-                        set_icon_name: Some("software-update-available-symbolic"),
-                        set_title: "SkillManager",
-                        #[watch]
-                        set_description: Some(model.version_text.as_str()),
-                        set_focusable: true,
-                        add_css_class: "sm-status-icon",
-                    },
+                    #[wrap(Some)]
+                    set_child = &gtk::Box {
+                        set_orientation: gtk::Orientation::Vertical,
+                        set_spacing: 14,
+                        set_margin_top: 24,
+                        set_margin_bottom: 32,
+                        set_margin_start: 24,
+                        set_margin_end: 24,
 
-                    gtk::Button {
-                        set_label: "Check for Updates",
-                        set_halign: gtk::Align::Center,
-                        add_css_class: "suggested-action",
-                        set_tooltip_text: Some("Check whether a newer SkillManager release exists"),
-                        connect_clicked[sender] => move |_| {
-                            sender.input(UpdatesMsg::CheckClicked);
-                        },
-                    },
-
-                    gtk::Revealer {
-                        set_transition_type: gtk::RevealerTransitionType::SlideUp,
-                        set_transition_duration: 200,
-                        #[watch]
-                        set_reveal_child: model.update_tag.is_some(),
-
-                        #[wrap(Some)]
-                        set_child = &gtk::Button {
-                            #[watch]
-                            set_label: &model.download_text,
+                        gtk::Box {
+                            set_orientation: gtk::Orientation::Vertical,
+                            set_spacing: 8,
                             set_halign: gtk::Align::Center,
-                            add_css_class: "suggested-action",
-                            set_tooltip_text: Some("Download the installer (open it from Downloads to install)"),
-                            connect_clicked[sender] => move |_| {
-                                sender.input(UpdatesMsg::DownloadClicked);
+                            set_margin_top: 8,
+
+                            #[local_ref]
+                            hero_badge -> gtk::Box {},
+
+                            gtk::Label {
+                                set_label: "SkillManager",
+                                add_css_class: "title-1",
+                            },
+
+                            gtk::Label {
+                                #[watch]
+                                set_label: &model.version_text,
+                                add_css_class: "sm-page-subtitle",
                             },
                         },
-                    },
 
-                    gtk::Revealer {
-                        set_transition_type: gtk::RevealerTransitionType::SlideUp,
-                        set_transition_duration: 200,
-                        #[watch]
-                        set_reveal_child: !model.status.is_empty(),
-
-                        #[wrap(Some)]
-                        set_child = &gtk::Label {
-                            #[watch]
-                            set_label: &model.status,
+                        gtk::Box {
+                            set_orientation: gtk::Orientation::Horizontal,
+                            set_spacing: 10,
                             set_halign: gtk::Align::Center,
-                            set_wrap: true,
-                            set_selectable: true,
-                            add_css_class: "sm-page-subtitle",
+                            set_margin_top: 4,
+
+                            #[local_ref]
+                            check_button -> gtk::Button {},
+
+                            gtk::Revealer {
+                                set_transition_type: gtk::RevealerTransitionType::SlideUp,
+                                set_transition_duration: 200,
+                                #[watch]
+                                set_reveal_child: model.update_tag.is_some(),
+
+                                #[wrap(Some)]
+                                set_child = &gtk::Button {
+                                    #[watch]
+                                    set_label: &model.download_text,
+                                    add_css_class: "suggested-action",
+                                    set_tooltip_text: Some("Download the installer (open it from Downloads to install)"),
+                                    connect_clicked[sender] => move |_| {
+                                        sender.input(UpdatesMsg::DownloadClicked);
+                                    },
+                                },
+                            },
                         },
-                    },
 
-                    gtk::Separator {},
+                        gtk::Revealer {
+                            set_transition_type: gtk::RevealerTransitionType::SlideUp,
+                            set_transition_duration: 200,
+                            #[watch]
+                            set_reveal_child: !model.status.is_empty(),
 
-                    gtk::Label {
-                        set_label: "Skill Packages",
-                        set_halign: gtk::Align::Center,
-                        add_css_class: "title-3",
-                    },
+                            #[wrap(Some)]
+                            set_child = &gtk::Label {
+                                #[watch]
+                                set_label: &model.status,
+                                set_halign: gtk::Align::Center,
+                                set_wrap: true,
+                                set_selectable: true,
+                                add_css_class: "sm-page-subtitle",
+                            },
+                        },
 
-                    gtk::Box {
-                        set_orientation: gtk::Orientation::Horizontal,
-                        set_spacing: 8,
-                        set_halign: gtk::Align::Center,
+                        gtk::Separator {
+                            set_margin_top: 6,
+                        },
+
+                        gtk::Box {
+                            set_orientation: gtk::Orientation::Vertical,
+                            set_spacing: 10,
+                            set_margin_top: 4,
+
+                            #[local_ref]
+                            packages_heading -> gtk::Box {},
+
+                            gtk::Box {
+                                set_orientation: gtk::Orientation::Horizontal,
+                                set_spacing: 8,
+
+                                #[local_ref]
+                                package_entry -> gtk::Entry {},
+
+                                #[local_ref]
+                                install_box -> gtk::Box {},
+                            },
+
+                            gtk::Box {
+                                set_orientation: gtk::Orientation::Horizontal,
+                                set_spacing: 8,
+
+                                #[local_ref]
+                                npx_entry -> gtk::Entry {},
+
+                                #[local_ref]
+                                npx_install_box -> gtk::Box {},
+                            },
+
+                            #[local_ref]
+                            packages_box -> gtk::ListBox {},
+                        },
+
+                        gtk::Separator {
+                            set_margin_top: 6,
+                        },
+
+                        gtk::Box {
+                            set_orientation: gtk::Orientation::Horizontal,
+                            set_spacing: 8,
+                            set_margin_top: 4,
+
+                            gtk::Label {
+                                #[watch]
+                                set_label: &model.package_count_text,
+                                set_halign: gtk::Align::Start,
+                                set_hexpand: true,
+                                add_css_class: "caption",
+                                add_css_class: "sm-page-subtitle",
+                            },
+
+                            #[local_ref]
+                            catalog_heading -> gtk::Box {},
+
+                            gtk::Label {
+                                #[watch]
+                                set_label: &model.catalog_count_text,
+                                set_halign: gtk::Align::End,
+                                set_hexpand: true,
+                                add_css_class: "caption",
+                                add_css_class: "sm-page-subtitle",
+                            },
+                        },
 
                         #[local_ref]
-                        package_entry -> gtk::Entry {},
-                        #[local_ref]
-                        install_box -> gtk::Box {},
+                        catalog_box -> gtk::ListBox {},
                     },
-
-                    gtk::Box {
-                        set_orientation: gtk::Orientation::Horizontal,
-                        set_spacing: 8,
-                        set_halign: gtk::Align::Center,
-
-                        #[local_ref]
-                        npx_entry -> gtk::Entry {},
-                        #[local_ref]
-                        npx_install_box -> gtk::Box {},
-                    },
-
-                    #[local_ref]
-                    packages_box -> gtk::ListBox {},
-
-                    gtk::Separator {},
-
-                    gtk::Label {
-                        set_label: "Available packages",
-                        set_halign: gtk::Align::Center,
-                        add_css_class: "title-3",
-                    },
-
-                    #[local_ref]
-                    catalog_box -> gtk::ListBox {},
                 },
             },
-        }
+        },
     }
 
     fn init(
@@ -937,18 +1084,42 @@ impl SimpleComponent for Updates {
     ) -> ComponentParts<Self> {
         let package_rows = init.packages.packages();
 
+        // Hero badge: tinted rounded icon tile above the version.
+        let hero_badge_widget = icon_badge("folder-download-symbolic", "sm-badge-success", 28);
+
+        // Hero check button with leading refresh icon.
+        let check_button_widget = icon_button(
+            "Check for Updates",
+            "view-refresh-symbolic",
+            &["suggested-action"],
+        );
+        check_button_widget
+            .set_tooltip_text(Some("Check whether a newer SkillManager release exists"));
+        check_button_widget
+            .update_property(&[gtk4::accessible::Property::Label("Check for Updates")]);
+        {
+            let check_sender = sender.input_sender().clone();
+            check_button_widget.connect_clicked(move |_| {
+                check_sender.emit(UpdatesMsg::CheckClicked);
+            });
+        }
+
         // Install row: URL entry + imperative Install button (reads
         // the entry directly, like Settings' task entry).
         let package_entry_widget = gtk4::Entry::new();
         package_entry_widget.set_placeholder_text(Some("Package git URL…"));
-        package_entry_widget.set_size_request(280, -1);
+        package_entry_widget.set_hexpand(true);
         package_entry_widget.update_property(&[gtk4::accessible::Property::Label("Package URL")]);
         package_entry_widget.set_tooltip_text(Some("Git URL of a skill package repository"));
 
         let install_box_widget = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-        let install_button = gtk4::Button::new();
-        install_button.set_label("Install from URL");
+        let install_button = icon_button(
+            "Install from URL",
+            "folder-download-symbolic",
+            &["sm-outline"],
+        );
         install_button.set_tooltip_text(Some("Clone and index the package at this URL"));
+        install_button.update_property(&[gtk4::accessible::Property::Label("Install from URL")]);
         let entry_for_button = package_entry_widget.clone();
         let install_sender = sender.input_sender().clone();
         install_button.connect_clicked(move |_| {
@@ -961,14 +1132,16 @@ impl SimpleComponent for Updates {
         // npx install row: freeform spec entry + imperative button.
         let npx_entry_widget = gtk4::Entry::new();
         npx_entry_widget.set_placeholder_text(Some("npx spec, e.g. vercel-labs/skills"));
-        npx_entry_widget.set_size_request(280, -1);
+        npx_entry_widget.set_hexpand(true);
         npx_entry_widget.update_property(&[gtk4::accessible::Property::Label("npx package spec")]);
         npx_entry_widget.set_tooltip_text(Some("Runs: npx skills add <spec> --all"));
         let npx_install_box_widget = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
         {
             let npx_button = gtk4::Button::new();
             npx_button.set_label("Install via npx");
+            npx_button.add_css_class("sm-outline");
             npx_button.set_tooltip_text(Some("Install the npx skill package at this spec"));
+            npx_button.update_property(&[gtk4::accessible::Property::Label("Install via npx")]);
             let npx_sender = sender.input_sender().clone();
             npx_button.connect_clicked(move |_| {
                 npx_sender.emit(UpdatesMsg::InstallNpxClicked);
@@ -976,13 +1149,30 @@ impl SimpleComponent for Updates {
             npx_install_box_widget.append(&npx_button);
         }
 
+        // Section headings with leading symbolic icons.
+        let packages_heading_widget =
+            section_heading("package-x-generic-symbolic", "Skill Packages");
+        packages_heading_widget.set_halign(gtk4::Align::Center);
+        let catalog_heading_widget =
+            section_heading("package-x-generic-symbolic", "Available packages");
+
         let packages_box_widget = gtk4::ListBox::new();
         packages_box_widget.set_selection_mode(gtk4::SelectionMode::None);
-        fill_packages(&packages_box_widget, &package_rows, sender.input_sender());
+        packages_box_widget.add_css_class("sm-card-list");
+        let row_errors = std::collections::BTreeMap::new();
+        let row_updates = std::collections::BTreeMap::new();
+        fill_packages(
+            &packages_box_widget,
+            &package_rows,
+            &row_errors,
+            &row_updates,
+            sender.input_sender(),
+        );
 
         let catalog_entries = catalog_display_order(&init.packages.catalog());
         let catalog_box_widget = gtk4::ListBox::new();
         catalog_box_widget.set_selection_mode(gtk4::SelectionMode::None);
+        catalog_box_widget.add_css_class("sm-card-list");
         fill_catalog(
             &catalog_box_widget,
             &catalog_entries,
@@ -990,6 +1180,8 @@ impl SimpleComponent for Updates {
             sender.input_sender(),
         );
 
+        let package_count_text = format!("{} installed", package_rows.len());
+        let catalog_count_text = format!("{} in catalog", catalog_entries.len());
         let model = Updates {
             version_text: format!("Version {}", init.source.app_version()),
             status: String::new(),
@@ -1006,6 +1198,10 @@ impl SimpleComponent for Updates {
             opener: init.opener,
             update_tag: None,
             download_text: "Download update".to_string(),
+            row_errors,
+            row_updates,
+            package_count_text,
+            catalog_count_text,
         };
 
         let package_entry = &package_entry_widget;
@@ -1014,6 +1210,10 @@ impl SimpleComponent for Updates {
         let install_box = &install_box_widget;
         let packages_box = &packages_box_widget;
         let catalog_box = &catalog_box_widget;
+        let hero_badge = &hero_badge_widget;
+        let check_button = &check_button_widget;
+        let packages_heading = &packages_heading_widget;
+        let catalog_heading = &catalog_heading_widget;
         let widgets = view_output!();
 
         ComponentParts { model, widgets }
@@ -1031,11 +1231,32 @@ impl SimpleComponent for Updates {
                 self.status = update_check_status(&result);
             }
             UpdatesMsg::PullPackage(id) => {
-                self.status = match self.packages.pull_package(&id) {
-                    Ok(text) => text,
-                    Err(error) => error,
-                };
-                let _ = sender.output(UpdatesOutput::Toast(self.status.clone()));
+                let name = self
+                    .package_rows
+                    .iter()
+                    .find(|p| p.id == id)
+                    .map(|p| p.name.clone())
+                    .unwrap_or_else(|| "package".to_string());
+                match self.packages.pull_package(&id) {
+                    Ok(text) => {
+                        self.status = text;
+                        let error_cleared = self.row_errors.remove(&id).is_some();
+                        let update_cleared = self.row_updates.remove(&id).is_some();
+                        if error_cleared || update_cleared {
+                            self.refresh_packages(sender.input_sender());
+                        }
+                        let _ = sender.output(UpdatesOutput::Toast(self.status.clone()));
+                    }
+                    Err(error) => {
+                        // Show the failure on the row itself; the page
+                        // status points there instead of duplicating it.
+                        let detail = pull_row_error(&error);
+                        self.row_errors.insert(id, detail.clone());
+                        self.status = pull_row_summary(&name);
+                        self.refresh_packages(sender.input_sender());
+                        let _ = sender.output(UpdatesOutput::Toast(detail));
+                    }
+                }
             }
             UpdatesMsg::InstallNpxClicked => {
                 let spec = self.npx_entry.text().to_string();
@@ -1045,7 +1266,7 @@ impl SimpleComponent for Updates {
                         self.status = format!("Installed via npx ({count} skills).");
                         self.refresh_packages(sender.input_sender());
                     }
-                    Err(error) => self.status = error,
+                    Err(error) => self.status = action_error("Install failed", &error),
                 }
                 let _ = sender.output(UpdatesOutput::Toast(self.status.clone()));
             }
@@ -1069,7 +1290,7 @@ impl SimpleComponent for Updates {
                         self.status = format!("Installed {count} skills.");
                         self.refresh_packages(sender.input_sender());
                     }
-                    Err(error) => self.status = error,
+                    Err(error) => self.status = action_error("Install failed", &error),
                 }
                 let _ = sender.output(UpdatesOutput::Toast(self.status.clone()));
             }
@@ -1079,7 +1300,7 @@ impl SimpleComponent for Updates {
                         self.status = format!("Installed {display_name} ({count} skills).");
                         self.refresh_packages(sender.input_sender());
                     }
-                    Err(error) => self.status = error,
+                    Err(error) => self.status = action_error("Install failed", &error),
                 }
                 let _ = sender.output(UpdatesOutput::Toast(self.status.clone()));
             }
@@ -1091,18 +1312,41 @@ impl SimpleComponent for Updates {
                     .map(|p| p.name.clone());
                 match self.packages.remove(&id) {
                     Ok(()) => {
+                        self.row_errors.remove(&id);
+                        self.row_updates.remove(&id);
                         self.status = format!("Removed {}.", name.as_deref().unwrap_or("package"));
                         self.refresh_packages(sender.input_sender());
                     }
-                    Err(error) => self.status = error,
+                    Err(error) => self.status = action_error("Remove failed", &error),
                 }
                 let _ = sender.output(UpdatesOutput::Toast(self.status.clone()));
             }
             UpdatesMsg::CheckPackage(id) => {
-                self.status = match self.packages.check_update(&id) {
-                    Ok(text) => text,
-                    Err(error) => error,
-                };
+                match self.packages.check_update(&id) {
+                    Ok(text) => {
+                        let new_update = if text.starts_with("Update available") {
+                            Some(text.clone())
+                        } else {
+                            None
+                        };
+                        let update_changed =
+                            self.row_updates.get(&id).map(String::as_str) != new_update.as_deref();
+                        match new_update {
+                            Some(update) => {
+                                self.row_updates.insert(id.clone(), update);
+                            }
+                            None => {
+                                self.row_updates.remove(&id);
+                            }
+                        }
+                        self.status = text;
+                        let error_cleared = self.row_errors.remove(&id).is_some();
+                        if update_changed || error_cleared {
+                            self.refresh_packages(sender.input_sender());
+                        }
+                    }
+                    Err(error) => self.status = action_error("Check failed", &error),
+                }
                 let _ = sender.output(UpdatesOutput::Toast(self.status.clone()));
             }
             UpdatesMsg::EditPackage(id) => {
@@ -1121,6 +1365,8 @@ impl SimpleComponent for Updates {
                     Err(error) => set_dialog_error(&error, &self.edit_status),
                     Ok((name, url)) => match self.packages.update_package(&id, &name, &url) {
                         Ok(()) => {
+                            self.row_errors.remove(&id);
+                            self.row_updates.remove(&id);
                             self.status = format!("Updated package {name}.");
                             self.refresh_packages(sender.input_sender());
                             if let Some(window) = self.edit_window.take() {
@@ -1148,7 +1394,10 @@ mod tests {
             "Update available: v2.0.0"
         );
         assert_eq!(update_check_status(&Ok(None)), "You're up to date.");
-        assert_eq!(update_check_status(&Err("offline".to_string())), "offline");
+        assert_eq!(
+            update_check_status(&Err("offline".to_string())),
+            "Check failed: offline"
+        );
     }
 
     #[test]
@@ -1303,7 +1552,7 @@ mod tests {
         // Errors shortened to first line / 160 chars.
         assert_eq!(
             package_update_status(&Err("boom\nsecond line".to_string()), None),
-            "boom"
+            "Check failed: boom"
         );
         let long = "e".repeat(300);
         let shortened = short_error(&long);
@@ -1366,6 +1615,30 @@ mod tests {
     }
 
     #[test]
+    fn action_prefixed_failure_copy() {
+        assert_eq!(
+            pull_row_error("your local changes would be overwritten by merge"),
+            "Pull failed: your local changes would be overwritten by merge"
+        );
+        assert_eq!(
+            pull_row_error("first line\nsecond line"),
+            "Pull failed: first line"
+        );
+        assert_eq!(
+            pull_row_summary("anthropics/skills"),
+            "Pull failed for anthropics/skills — details in the package row."
+        );
+        assert_eq!(
+            action_error("Install failed", "package destination already exists: /x"),
+            "Install failed: package destination already exists: /x"
+        );
+        assert_eq!(
+            action_error("Remove failed", "permission denied (package folder)"),
+            "Remove failed: permission denied (package folder)"
+        );
+    }
+
+    #[test]
     fn download_status_and_fake_pull() {
         assert_eq!(
             download_status(&Ok("skill-manager_2.0.0_amd64.deb".to_string())),
@@ -1373,7 +1646,7 @@ mod tests {
         );
         assert_eq!(
             download_status(&Err("update download not yet wired".to_string())),
-            "update download not yet wired"
+            "Download failed: update download not yet wired"
         );
 
         let mut source = FakePackagesSource::new();

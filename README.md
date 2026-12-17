@@ -73,6 +73,8 @@ Rust 2024 workspace, ports-and-adapters (`crates/`):
 `sm-core` (discovery/parsing/search/copy/quick-copy/packages) ←
 `sm-ui` (GTK4 + libadwaita + Relm4) and `sm-mcp` (`rmcp` stdio) ←
 `sm-app` (binary). See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+The GTK design system is documented in [`DESIGN.md`](DESIGN.md); the redesign
+prototype, exports and audit live in [`design/figcraft/`](design/figcraft/).
 
 Data lives in one SQLite database at
 `~/.local/share/skill-manager/skill-manager.db` (WAL, versioned migrations,

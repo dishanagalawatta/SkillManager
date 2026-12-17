@@ -31,6 +31,27 @@ full audit trail):
   sidebar→top-bar layout, adaptive library split, polish pass
   (coloured icons, toasts, motion).
 
+### Changed — FigCraft UI redesign implemented
+
+The FigCraft redesign is now implemented in the real GTK views, not just the
+prototype (ADR-0052):
+
+- Shared semantic stylesheet in `crates/sm-ui/src/theme.rs` and reusable
+  presentation helpers in `crates/sm-ui/src/ui_kit.rs` (avatar tiles, icon
+  buttons/badges, section headings, cards). All colours remain adaptive
+  libadwaita named colours; no widget CSS hardcodes hex/rgb.
+- Restyled shell/navigation, Library split view + inspector + batch bar,
+  QuickCopy, Settings, Updates, and the Snap/Edit command/Edit package
+  dialogs.
+- Library empty inventory now uses the full pane; the no-match state gained a
+  **Clear search & filters** action that resets query, toggles and
+  project/collection filters.
+- Design source, prototype exports and audit evidence live under
+  `design/figcraft/` (`DESIGN-AUDIT.md` Round 12).
+- Verified in the Ubuntu 24.04 container: 152 `sm-ui` tests pass, clippy
+  `-D warnings` clean, fmt clean; real views screenshotted under Xvfb.
+  Moderated participant usability testing remains outstanding.
+
 ## [2.15.2] - 2026-12-07
 
 ### Fixed

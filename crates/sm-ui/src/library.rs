@@ -43,6 +43,7 @@ use crate::library_model::{
     apply_library_filters, batch_bar_visible, batch_count_text, batch_star_state, grouped_rows,
     secondary_text, sort_mode_from_index, write_snap,
 };
+use crate::ui_kit::{apply_avatar, avatar_tile};
 
 /// Initialisation payload: the data source the view reads through,
 /// plus the clipboard the inspector's "Copy reference" writes to.
@@ -117,6 +118,8 @@ pub enum LibraryMsg {
     FocusSearch,
     /// Clear the search entry + query (global Esc fallback).
     ClearSearch,
+    /// Clear the search query and every active filter control.
+    ClearSearchFilters,
     /// Header "Snap" button clicked — opens the snap dialog.
     OpenSnapDialog,
 }
@@ -222,6 +225,19 @@ pub fn snapshot_for(row: Option<&LibraryRow>) -> InspectorSnapshot {
             archive_label: "Archive".to_string(),
             ..InspectorSnapshot::default()
         },
+    }
+}
+
+/// Status line after "Save & copy image": the failing action is named
+/// first (`Copy failed: …`) while keeping where the capture was
+/// saved. Pure.
+pub fn snap_save_status<E: std::fmt::Display>(
+    written: &std::path::Path,
+    copied: Result<(), E>,
+) -> String {
+    match copied {
+        Ok(()) => format!("Saved to {} and copied.", written.display()),
+        Err(error) => format!("Copy failed: {error} — saved to {}", written.display()),
     }
 }
 
@@ -514,6 +530,14 @@ pub struct Library {
     inspector_project: String,
     inspector_version: String,
     inspector_tags: String,
+    /// Combined "project · vX" metadata line for the inspector header.
+    inspector_meta: String,
+    /// "Tags: …" caption line (empty when the skill has no tags).
+    inspector_tags_line: String,
+    /// Sidebar footer count.
+    footer_text: String,
+    /// Inspector avatar tile (retinted on selection change).
+    inspector_avatar: gtk4::Label,
     /// Preview body for the selected skill (fetched on selection
     /// change only — see `sync_inspector`).
     inspector_body: String,
@@ -547,6 +571,12 @@ pub struct Library {
     archive_toggle: gtk4::ToggleButton,
     star_text: gtk4::Label,
     archive_text: gtk4::Label,
+    /// Filter controls kept for `ClearSearchFilters` reset.
+    starred_toggle: gtk4::ToggleButton,
+    archived_toggle: gtk4::ToggleButton,
+    group_toggle: gtk4::ToggleButton,
+    project_filter_dropdown: gtk4::DropDown,
+    collections_dropdown: gtk4::DropDown,
     // Programmatic `#[watch] set_active` flips on the inspector toggles
     // emit `toggled` just like a user click. Queues of expected echo
     // values let `update` tell echoes (ignore) from genuine clicks
@@ -644,6 +674,13 @@ impl Library {
         self.inspector_project = snapshot.project;
         self.inspector_version = snapshot.version;
         self.inspector_tags = snapshot.tags;
+        self.inspector_meta = format!("{} · v{}", self.inspector_project, self.inspector_version);
+        self.inspector_tags_line = if self.inspector_tags == "—" {
+            String::new()
+        } else {
+            format!("Tags: {}", self.inspector_tags)
+        };
+        apply_avatar(&self.inspector_avatar, &self.inspector_name);
         // Drive the imperative icon+label toggles. Programmatic
         // set_active flips emit `toggled` exactly like the old
         // #[watch] path — the echo queues above already account for
@@ -726,6 +763,7 @@ impl Library {
         self.selected_id = desired_ids.first().cloned();
         self.selected_ids = desired_ids.clone();
         self.filtered_rows = display;
+        self.footer_text = format!("{} skills", self.visible_skill_count());
 
         self.selection.unselect_all();
         for id in &desired_ids {
@@ -813,17 +851,15 @@ impl Library {
         let window = gtk4::Window::new();
         window.set_title(Some("Snap to Project"));
         window.set_modal(true);
-        window.set_default_size(640, 520);
+        window.set_default_size(900, 680);
+        window.add_css_class("sm-dialog-window");
         if let Some(parent) = &parent {
             window.set_transient_for(Some(parent));
             window.set_destroy_with_parent(true);
         }
 
-        let content = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
-        content.set_margin_start(14);
-        content.set_margin_end(14);
-        content.set_margin_top(14);
-        content.set_margin_bottom(14);
+        let content = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+        content.add_css_class("sm-dialog-surface");
 
         let heading = gtk4::Label::new(Some("Snap to Project"));
         heading.set_xalign(0.0);
@@ -832,14 +868,24 @@ impl Library {
 
         let placeholder = gtk4::Label::new(Some("No capture yet"));
         placeholder.set_halign(gtk4::Align::Center);
+        placeholder.set_valign(gtk4::Align::Center);
         placeholder.set_vexpand(true);
         placeholder.add_css_class("sm-page-subtitle");
-        content.append(&placeholder);
 
         let picture = gtk4::Picture::new();
         picture.set_visible(false);
+        picture.set_content_fit(gtk4::ContentFit::Contain);
         picture.set_hexpand(true);
         picture.set_vexpand(true);
+
+        // Framed preview surface: placeholder until a capture lands,
+        // then the picture + redaction drawing layer.
+        let preview = gtk4::Overlay::new();
+        preview.add_css_class("sm-placeholder-card");
+        preview.set_hexpand(true);
+        preview.set_vexpand(true);
+        preview.set_size_request(-1, 240);
+        preview.set_child(Some(&placeholder));
 
         // Shared edit state (see SnapEditState): current bytes/dims
         // + fractional redaction rects, read by every closure below.
@@ -887,6 +933,7 @@ impl Library {
         isolate_button.set_tooltip_text(Some(
             "Preview only: keep colours near the picked one, grey out the rest",
         ));
+        isolate_button.add_css_class("sm-outline");
 
         let refresh_isolate_preview: Rc<dyn Fn()> = {
             let state = Rc::clone(&edit_state);
@@ -1155,12 +1202,14 @@ impl Library {
         overlay.set_visible(false);
         overlay.set_hexpand(true);
         overlay.set_vexpand(true);
-        content.append(&overlay);
+        preview.add_overlay(&overlay);
+        content.append(&preview);
 
         // Crop spinboxes (X/Y/Width/Height px, full-frame on capture).
         fn crop_spin(accessible: &str, tooltip: &str) -> gtk4::SpinButton {
             let adjustment = gtk4::Adjustment::new(0.0, 0.0, 100_000.0, 1.0, 10.0, 0.0);
             let spin = gtk4::SpinButton::new(Some(&adjustment), 1.0, 0);
+            spin.set_width_chars(5);
             spin.set_tooltip_text(Some(tooltip));
             spin.update_property(&[gtk4::accessible::Property::Label(accessible)]);
             spin
@@ -1171,14 +1220,17 @@ impl Library {
         let crop_h = crop_spin("Crop height", "Crop height in pixels");
         let crop_button = gtk4::Button::new();
         crop_button.set_label("Apply crop");
+        crop_button.add_css_class("sm-outline");
         crop_button.set_sensitive(false);
         crop_button.set_tooltip_text(Some("Crop the capture to the entered region"));
         let redact_button = gtk4::Button::new();
         redact_button.set_label("Redact marks");
+        redact_button.add_css_class("sm-outline");
         redact_button.set_sensitive(false);
         redact_button.set_tooltip_text(Some("Fill every drawn rectangle with black"));
         let clear_marks_button = gtk4::Button::new();
         clear_marks_button.set_label("Clear marks");
+        clear_marks_button.add_css_class("sm-outline");
         clear_marks_button.set_sensitive(false);
         clear_marks_button.set_tooltip_text(Some("Remove all drawn rectangles"));
 
@@ -1218,9 +1270,11 @@ impl Library {
 
         let capture_button = gtk4::Button::new();
         capture_button.set_label("Capture screen");
+        capture_button.add_css_class("sm-outline");
         capture_button.set_tooltip_text(Some("Capture the full screen as a PNG"));
         let region_button = gtk4::Button::new();
         region_button.set_label("Capture region…");
+        region_button.add_css_class("sm-outline");
         region_button.set_tooltip_text(Some("Capture a selected region of the screen"));
         {
             // Shared post-capture pipeline for full-screen and region
@@ -1471,12 +1525,7 @@ impl Library {
                     .map(|d| d.as_secs())
                     .unwrap_or(0);
                 let text = match write_snap(std::path::Path::new(&path), &bytes, unix_secs) {
-                    Ok(written) => match clipboard.set_image_png(&bytes) {
-                        Ok(()) => format!("Saved to {} and copied.", written.display()),
-                        Err(error) => {
-                            format!("Saved to {} — copy failed: {error}", written.display())
-                        }
-                    },
+                    Ok(written) => snap_save_status(&written, clipboard.set_image_png(&bytes)),
                     Err(error) => error.to_string(),
                 };
                 set_status(&status, &text);
@@ -1486,6 +1535,7 @@ impl Library {
 
         let paste_button = gtk4::Button::new();
         paste_button.set_label("Paste into focused window");
+        paste_button.add_css_class("sm-outline");
         paste_button.set_tooltip_text(Some("Paste the clipboard into the focused window"));
         {
             let snap = Arc::clone(&self.snap);
@@ -1503,6 +1553,7 @@ impl Library {
 
         let close_button = gtk4::Button::new();
         close_button.set_label("Close");
+        close_button.add_css_class("sm-outline");
         {
             let window = window.clone();
             close_button.connect_clicked(move |_| window.close());
@@ -1524,9 +1575,19 @@ impl Library {
 
         let action_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
         save_button.set_hexpand(true);
+        close_button.set_size_request(96, -1);
         action_row.append(&save_button);
         action_row.append(&close_button);
         content.append(&action_row);
+
+        let hint = gtk4::Label::new(Some(
+            "Redactions are applied to the saved image. Isolate is preview-only.",
+        ));
+        hint.set_xalign(0.0);
+        hint.set_wrap(true);
+        hint.add_css_class("caption");
+        hint.add_css_class("sm-page-subtitle");
+        content.append(&hint);
 
         window.set_child(Some(&content));
         window.present();
@@ -1542,8 +1603,8 @@ fn fill_annotations(list: &gtk4::ListBox, texts: &[String], sender: &relm4::Send
     }
     for (index, text) in texts.iter().enumerate() {
         let content = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-        content.set_margin_start(12);
-        content.set_margin_end(12);
+        content.set_margin_start(4);
+        content.set_margin_end(4);
         content.set_margin_top(4);
         content.set_margin_bottom(4);
 
@@ -1555,6 +1616,7 @@ fn fill_annotations(list: &gtk4::ListBox, texts: &[String], sender: &relm4::Send
 
         let remove_button = gtk4::Button::new();
         remove_button.set_label("Remove");
+        remove_button.add_css_class("sm-link-destructive");
         remove_button.set_valign(gtk4::Align::Center);
         let accessible = format!(
             "Remove annotation: {}",
@@ -1652,24 +1714,19 @@ fn build_list_view(
 
         let star = gtk4::Image::from_icon_name("starred-symbolic");
         star.set_visible(false);
+        star.add_css_class("sm-row-star");
         star.set_valign(gtk4::Align::Center);
         // Decorative only: the row name/details carry the meaning.
         star.set_accessible_role(gtk4::AccessibleRole::Presentation);
 
-        // Leading icon tile (full-colour generic document glyph —
-        // `text-x-generic` exists in Adwaita's scalable set;
-        // decorative — the texts beside it carry the content).
-        let tile = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-        tile.add_css_class("sm-icon-tile");
+        // Leading avatar tile (initials; retinted on every bind so
+        // recycled rows follow the row's name).
+        let tile = gtk4::Label::new(None);
+        tile.add_css_class("sm-avatar");
         tile.set_valign(gtk4::Align::Center);
         tile.set_halign(gtk4::Align::Center);
         tile.set_size_request(36, 36);
-        let tile_icon = gtk4::Image::from_icon_name("text-x-generic");
-        tile_icon.set_pixel_size(20);
-        tile_icon.set_valign(gtk4::Align::Center);
-        tile_icon.set_halign(gtk4::Align::Center);
-        tile_icon.set_accessible_role(gtk4::AccessibleRole::Presentation);
-        tile.append(&tile_icon);
+        tile.set_accessible_role(gtk4::AccessibleRole::Presentation);
 
         let text_box = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
         text_box.set_hexpand(true);
@@ -1735,7 +1792,7 @@ fn build_list_view(
         };
         let Some(tile) = chevron
             .next_sibling()
-            .and_then(|child| child.downcast::<gtk4::Box>().ok())
+            .and_then(|child| child.downcast::<gtk4::Label>().ok())
         else {
             return;
         };
@@ -1781,12 +1838,6 @@ fn build_list_view(
             detail_label.set_text("");
             star.set_visible(false);
             tile.set_visible(false);
-            if let Some(tile_icon) = tile
-                .first_child()
-                .and_then(|child| child.downcast::<gtk4::Image>().ok())
-            {
-                tile_icon.set_visible(false);
-            }
             name_label.add_css_class("sm-metadata-label");
             row_box.add_css_class("sm-group-header");
             row_box.remove_css_class("sm-row-selected");
@@ -1802,18 +1853,18 @@ fn build_list_view(
             if compact_now { 28 } else { 36 },
             if compact_now { 28 } else { 36 },
         );
+        apply_avatar(&tile, &row.name);
         tile.set_visible(true);
-        if let Some(tile_icon) = tile
-            .first_child()
-            .and_then(|child| child.downcast::<gtk4::Image>().ok())
-        {
-            tile_icon.set_visible(true);
-        }
         name_label.remove_css_class("sm-metadata-label");
         row_box.remove_css_class("sm-group-header");
         name_label.set_text(&row.name);
         detail_label.set_text(&secondary_text(&row));
-        star.set_visible(row.starred);
+        star.set_visible(true);
+        if row.starred {
+            star.add_css_class("sm-row-star-on");
+        } else {
+            star.remove_css_class("sm-row-star-on");
+        }
         // Selected-row accent (soft bg + left bar via theme class).
         // GtkListView rebinds on selection change, so this tracks it.
         if list_item.is_selected() {
@@ -1849,10 +1900,15 @@ impl SimpleComponent for Library {
         // and clip right-edge controls at narrow widths.
         adw::NavigationSplitView {
             set_focusable: true,
+            #[watch]
+            set_show_content: !model.show_empty_inventory(),
 
-                set_sidebar_width_fraction: 0.4,
-                set_min_sidebar_width: 340.0,
-                set_max_sidebar_width: 480.0,
+                #[watch]
+                set_sidebar_width_fraction: if model.show_empty_inventory() { 1.0 } else { 0.4 },
+                #[watch]
+                set_min_sidebar_width: if model.show_empty_inventory() { 0.0 } else { 340.0 },
+                #[watch]
+                set_max_sidebar_width: if model.show_empty_inventory() { 4000.0 } else { 480.0 },
 
                 #[wrap(Some)]
                 set_sidebar = &adw::NavigationPage {
@@ -1887,13 +1943,27 @@ impl SimpleComponent for Library {
                 },
 
                 gtk::Button {
-                    // No "camera-symbolic" in Adwaita; camera-photo is
-                    // the verified equivalent glyph.
-                    set_icon_name: "camera-photo-symbolic",
-                    set_label: "Snap",
+                    add_css_class: "sm-outline",
                     set_tooltip_text: Some("Capture a screenshot into a project"),
                     connect_clicked[sender] => move |_| {
                         sender.input(LibraryMsg::OpenSnapDialog);
+                    },
+                    #[wrap(Some)]
+                    set_child = &gtk::Box {
+                        set_orientation: gtk::Orientation::Horizontal,
+                        set_spacing: 6,
+                        set_halign: gtk::Align::Center,
+
+                        // No "camera-symbolic" in Adwaita;
+                        // camera-photo is the verified equivalent.
+                        gtk::Image {
+                            set_icon_name: Some("camera-photo-symbolic"),
+                            set_valign: gtk::Align::Center,
+                            set_accessible_role: gtk::AccessibleRole::Presentation,
+                        },
+                        gtk::Label {
+                            set_label: "Snap",
+                        },
                     },
                 },
             },
@@ -1901,9 +1971,12 @@ impl SimpleComponent for Library {
             gtk::Box {
                 set_orientation: gtk::Orientation::Horizontal,
                 set_spacing: 8,
+                #[watch]
+                set_visible: !model.show_empty_inventory(),
 
                 #[name(search_entry)]
                 gtk::SearchEntry {
+                    add_css_class: "sm-search-entry",
                     set_hexpand: true,
                     set_size_request: (140, -1),
                     set_placeholder_text: Some("Search skills…"),
@@ -1924,6 +1997,8 @@ impl SimpleComponent for Library {
             gtk::Box {
                 set_orientation: gtk::Orientation::Vertical,
                 set_spacing: 8,
+                #[watch]
+                set_visible: !model.show_empty_inventory(),
 
                 gtk::Box {
                     set_orientation: gtk::Orientation::Horizontal,
@@ -1960,7 +2035,7 @@ impl SimpleComponent for Library {
                         set_hexpand: true,
                         set_min_content_width: 0,
                         #[watch]
-                        set_visible: !model.show_empty_inventory(),
+                        set_visible: !model.show_empty_inventory() && !model.show_no_match(),
                         #[local_ref]
                         list_view -> gtk::ListView {}
                     },
@@ -1988,6 +2063,7 @@ impl SimpleComponent for Library {
                     },
                     gtk::Button {
                         set_label: "Star all",
+                        add_css_class: "flat",
                         set_tooltip_text: Some("Star every selected skill"),
                         connect_clicked[sender] => move |_| {
                             sender.input(LibraryMsg::BatchStarAll);
@@ -1995,6 +2071,7 @@ impl SimpleComponent for Library {
                     },
                     gtk::Button {
                         set_label: "Archive",
+                        add_css_class: "flat",
                         set_tooltip_text: Some("Archive every selected skill"),
                         connect_clicked[sender] => move |_| {
                             sender.input(LibraryMsg::BatchArchive);
@@ -2002,6 +2079,7 @@ impl SimpleComponent for Library {
                     },
                     gtk::Button {
                         set_label: "Copy references",
+                        add_css_class: "flat",
                         set_tooltip_text: Some("Copy one reference per selected skill, one per line"),
                         connect_clicked[sender] => move |_| {
                             sender.input(LibraryMsg::BatchCopyReferences);
@@ -2009,6 +2087,7 @@ impl SimpleComponent for Library {
                     },
                     gtk::Button {
                         set_label: "Clear",
+                        add_css_class: "sm-link-destructive",
                         set_tooltip_text: Some("Clear the selection"),
                         connect_clicked[sender] => move |_| {
                             sender.input(LibraryMsg::BatchClear);
@@ -2055,13 +2134,54 @@ impl SimpleComponent for Library {
                         },
                     },
 
-                    gtk::Label {
-                        #[watch]
-                        set_label: model.empty_state().unwrap_or(""),
+                    gtk::Box {
+                        set_orientation: gtk::Orientation::Vertical,
+                        set_spacing: 8,
+                        set_halign: gtk::Align::Center,
+                        set_valign: gtk::Align::Center,
+                        set_hexpand: true,
+                        set_vexpand: true,
                         #[watch]
                         set_visible: model.show_no_match(),
-                        set_wrap: true,
-                        set_halign: gtk::Align::Center,
+
+                        gtk::Image {
+                            set_icon_name: Some("edit-find-symbolic"),
+                            set_pixel_size: 40,
+                            add_css_class: "sm-empty-icon",
+                        },
+                        gtk::Label {
+                            #[watch]
+                            set_label: model.empty_state().unwrap_or(""),
+                            set_wrap: true,
+                            set_halign: gtk::Align::Center,
+                            add_css_class: "title-3",
+                        },
+                        gtk::Label {
+                            set_label: "Try a different search or clear the filters.",
+                            set_wrap: true,
+                            set_halign: gtk::Align::Center,
+                            add_css_class: "sm-page-subtitle",
+                        },
+                        gtk::Button {
+                            set_label: "Clear search & filters",
+                            set_halign: gtk::Align::Center,
+                            set_margin_top: 4,
+                            add_css_class: "suggested-action",
+                            set_tooltip_text: Some("Reset the search box and all filters"),
+                            connect_clicked[sender] => move |_| {
+                                sender.input(LibraryMsg::ClearSearchFilters);
+                            },
+                        },
+                    },
+
+                    gtk::Label {
+                        #[watch]
+                        set_label: &model.footer_text,
+                        #[watch]
+                        set_visible: !model.show_empty_inventory(),
+                        set_xalign: 0.0,
+                        set_margin_start: 4,
+                        add_css_class: "caption",
                         add_css_class: "sm-page-subtitle",
                     },
                 },
@@ -2124,100 +2244,65 @@ impl SimpleComponent for Library {
                     #[wrap(Some)]
                     set_child = &gtk::Box {
                         set_orientation: gtk::Orientation::Vertical,
-                        set_spacing: 8,
-                        set_margin_all: 14,
-                        add_css_class: "card",
+                        set_spacing: 12,
+                        set_margin_start: 24,
+                        set_margin_end: 24,
+                        set_margin_top: 20,
+                        set_margin_bottom: 24,
 
                         gtk::Box {
                             set_orientation: gtk::Orientation::Vertical,
-                            set_spacing: 8,
+                            set_spacing: 14,
                             #[watch]
                             set_visible: model.selected_id.is_some(),
 
+                            // Header: avatar + name/description/meta.
                             gtk::Box {
                                 set_orientation: gtk::Orientation::Horizontal,
-                                set_spacing: 10,
+                                set_spacing: 12,
 
                                 #[local_ref]
-                                inspector_tile -> gtk::Box {},
+                                inspector_tile -> gtk::Label {},
 
-                                gtk::Label {
-                                    #[watch]
-                                    set_label: &model.inspector_name,
-                                    set_xalign: 0.0,
-                                    set_wrap: true,
+                                gtk::Box {
+                                    set_orientation: gtk::Orientation::Vertical,
+                                    set_spacing: 3,
                                     set_hexpand: true,
-                                    add_css_class: "title-2",
-                                },
-                            },
 
-                            gtk::Box {
-                                set_orientation: gtk::Orientation::Vertical,
-                                set_spacing: 2,
-
-                                gtk::Box {
-                                    set_orientation: gtk::Orientation::Horizontal,
-                                    set_spacing: 8,
-                                    gtk::Image {
-                                        set_icon_name: Some("folder-symbolic"),
-                                        set_valign: gtk::Align::Center,
-                                        add_css_class: "sm-metadata-label",
+                                    gtk::Label {
+                                        #[watch]
+                                        set_label: &model.inspector_name,
+                                        set_xalign: 0.0,
+                                        set_wrap: true,
+                                        add_css_class: "sm-inspector-title",
                                     },
                                     gtk::Label {
-                                        set_label: "Project",
-                                        set_size_request: (64, -1),
+                                        #[watch]
+                                        set_label: &model.inspector_description,
+                                        #[watch]
+                                        set_visible: !model.inspector_description.is_empty(),
+                                        set_xalign: 0.0,
+                                        set_wrap: true,
+                                        add_css_class: "caption",
+                                        add_css_class: "sm-page-subtitle",
+                                    },
+                                    gtk::Label {
+                                        #[watch]
+                                        set_label: &model.inspector_meta,
+                                        set_xalign: 0.0,
+                                        set_ellipsize: gtk::pango::EllipsizeMode::End,
+                                        add_css_class: "caption",
                                         add_css_class: "sm-metadata-label",
                                     },
                                     gtk::Label {
                                         #[watch]
-                                        set_label: &model.inspector_project,
-                                        set_xalign: 0.0,
-                                        set_hexpand: true,
-                                        set_ellipsize: gtk::pango::EllipsizeMode::End,
-                                    },
-                                },
-                                gtk::Box {
-                                    set_orientation: gtk::Orientation::Horizontal,
-                                    set_spacing: 8,
-                                    gtk::Image {
-                                        // No tag glyph in Adwaita; emblem-ok
-                                        // (verified) reads as the version badge.
-                                        set_icon_name: Some("emblem-ok-symbolic"),
-                                        set_valign: gtk::Align::Center,
-                                        add_css_class: "sm-metadata-label",
-                                    },
-                                    gtk::Label {
-                                        set_label: "Version",
-                                        set_size_request: (64, -1),
-                                        add_css_class: "sm-metadata-label",
-                                    },
-                                    gtk::Label {
+                                        set_label: &model.inspector_tags_line,
                                         #[watch]
-                                        set_label: &model.inspector_version,
+                                        set_visible: !model.inspector_tags_line.is_empty(),
                                         set_xalign: 0.0,
-                                        set_hexpand: true,
                                         set_ellipsize: gtk::pango::EllipsizeMode::End,
-                                    },
-                                },
-                                gtk::Box {
-                                    set_orientation: gtk::Orientation::Horizontal,
-                                    set_spacing: 8,
-                                    gtk::Image {
-                                        set_icon_name: Some("bookmark-new-symbolic"),
-                                        set_valign: gtk::Align::Center,
-                                        add_css_class: "sm-metadata-label",
-                                    },
-                                    gtk::Label {
-                                        set_label: "Tags",
-                                        set_size_request: (64, -1),
-                                        add_css_class: "sm-metadata-label",
-                                    },
-                                    gtk::Label {
-                                        #[watch]
-                                        set_label: &model.inspector_tags,
-                                        set_xalign: 0.0,
-                                        set_hexpand: true,
-                                        set_ellipsize: gtk::pango::EllipsizeMode::End,
+                                        add_css_class: "caption",
+                                        add_css_class: "sm-page-subtitle",
                                     },
                                 },
                             },
@@ -2231,48 +2316,54 @@ impl SimpleComponent for Library {
                                 add_css_class: "sm-skill-detail",
                                 add_css_class: "caption",
                             },
-                            gtk::Label {
-                                #[watch]
-                                set_label: &model.inspector_description,
-                                set_xalign: 0.0,
-                                set_wrap: true,
-                                set_justify: gtk::Justification::Left,
-                            },
 
-                            gtk::Separator {},
+                            // Contents heading + file chip.
+                            gtk::Box {
+                                set_orientation: gtk::Orientation::Horizontal,
+                                set_spacing: 8,
 
-                            gtk::Label {
-                                set_label: "Contents",
-                                set_xalign: 0.0,
-                                add_css_class: "caption",
-                                add_css_class: "sm-page-subtitle",
-                            },
-                            gtk::ScrolledWindow {
-                                set_max_content_height: 180,
-                                set_propagate_natural_height: true,
                                 gtk::Label {
-                                    #[watch]
-                                    set_markup: &model.inspector_markup,
+                                    set_label: "Contents",
                                     set_xalign: 0.0,
-                                    set_wrap: true,
-                                    set_justify: gtk::Justification::Left,
-                                    set_selectable: true,
+                                    set_hexpand: true,
+                                    add_css_class: "sm-section-heading",
+                                },
+                                gtk::Label {
+                                    set_label: "SKILL.md",
+                                    set_valign: gtk::Align::Center,
+                                    add_css_class: "caption",
+                                    add_css_class: "sm-file-chip",
+                                },
+                            },
+                            gtk::Box {
+                                add_css_class: "sm-content-card",
+                                set_orientation: gtk::Orientation::Vertical,
+
+                                gtk::ScrolledWindow {
+                                    set_max_content_height: 190,
+                                    set_propagate_natural_height: true,
+                                    gtk::Label {
+                                        #[watch]
+                                        set_markup: &model.inspector_markup,
+                                        set_xalign: 0.0,
+                                        set_wrap: true,
+                                        set_justify: gtk::Justification::Left,
+                                        set_selectable: true,
+                                    },
                                 },
                             },
 
-                            // References (hidden when the skill file
-                            // references nothing).
+                            // References (hidden when empty).
                             gtk::Box {
                                 set_orientation: gtk::Orientation::Vertical,
-                                set_spacing: 2,
+                                set_spacing: 4,
                                 #[watch]
                                 set_visible: !model.inspector_references.is_empty(),
 
                                 gtk::Label {
                                     set_label: "References",
                                     set_xalign: 0.0,
-                                    add_css_class: "caption",
-                                    add_css_class: "sm-page-subtitle",
+                                    add_css_class: "sm-section-heading",
                                 },
                                 gtk::Label {
                                     #[watch]
@@ -2283,13 +2374,11 @@ impl SimpleComponent for Library {
                                 },
                             },
 
-                            // Annotations (imperative list refilled by
-                            // sync_inspector; entry + Add below it).
+                            // Annotations.
                             gtk::Label {
                                 set_label: "Annotations",
                                 set_xalign: 0.0,
-                                add_css_class: "caption",
-                                add_css_class: "sm-page-subtitle",
+                                add_css_class: "sm-section-heading",
                             },
                             #[local_ref]
                             annotations_box -> gtk::ListBox {},
@@ -2301,51 +2390,64 @@ impl SimpleComponent for Library {
                                 annotation_entry -> gtk::Entry {},
                                 gtk::Button {
                                     set_label: "Add",
+                                    add_css_class: "sm-outline",
                                     set_tooltip_text: Some("Add the entered text as an annotation"),
                                     connect_clicked[sender] => move |_| {
                                         sender.input(LibraryMsg::AddAnnotationClicked);
                                     },
                                 },
                             },
+                        },
 
-                            gtk::Separator {},
+                        // Bottom action bar.
+                        gtk::Box {
+                            set_orientation: gtk::Orientation::Vertical,
+                            set_spacing: 8,
+                            #[watch]
+                            set_visible: model.selected_id.is_some(),
 
-                            // Imperative icon+label toggles (see
-                            // `labelled_toggle`); synced from
-                            // `sync_inspector`, not #[watch].
-                            #[local_ref]
-                            star_toggle -> gtk::ToggleButton {},
-                            #[local_ref]
-                            archive_toggle -> gtk::ToggleButton {},
-                            gtk::Button {
-                                set_label: "Copy reference",
-                                add_css_class: "suggested-action",
-                                set_tooltip_text: Some("Copy a reference to this skill"),
-                                connect_clicked[sender] => move |_| {
-                                    sender.input(LibraryMsg::CopyReference);
-                                },
-                            },
-                            gtk::Button {
-                                set_tooltip_text: Some("Show this skill in the file manager"),
-                                connect_clicked[sender] => move |_| {
-                                    sender.input(LibraryMsg::RevealInFiles);
-                                },
-                                #[wrap(Some)]
-                                set_child = &gtk::Box {
-                                    set_orientation: gtk::Orientation::Horizontal,
-                                    set_spacing: 8,
-                                    set_halign: gtk::Align::Center,
+                            gtk::FlowBox {
+                                set_selection_mode: gtk::SelectionMode::None,
+                                set_column_spacing: 8,
+                                set_row_spacing: 8,
+                                set_homogeneous: false,
 
-                                    gtk::Image {
-                                        set_icon_name: Some("folder-symbolic"),
-                                        set_valign: gtk::Align::Center,
-                                        set_accessible_role: gtk::AccessibleRole::Presentation,
-                                    },
-                                    gtk::Label {
-                                        set_label: "Reveal in Files",
+                                gtk::Button {
+                                    set_label: "Copy reference",
+                                    add_css_class: "suggested-action",
+                                    set_tooltip_text: Some("Copy a reference to this skill"),
+                                    connect_clicked[sender] => move |_| {
+                                        sender.input(LibraryMsg::CopyReference);
                                     },
                                 },
+                                gtk::Button {
+                                    add_css_class: "sm-outline",
+                                    set_tooltip_text: Some("Show this skill in the file manager"),
+                                    connect_clicked[sender] => move |_| {
+                                        sender.input(LibraryMsg::RevealInFiles);
+                                    },
+                                    #[wrap(Some)]
+                                    set_child = &gtk::Box {
+                                        set_orientation: gtk::Orientation::Horizontal,
+                                        set_spacing: 6,
+                                        set_halign: gtk::Align::Center,
+
+                                        gtk::Image {
+                                            set_icon_name: Some("folder-symbolic"),
+                                            set_valign: gtk::Align::Center,
+                                            set_accessible_role: gtk::AccessibleRole::Presentation,
+                                        },
+                                        gtk::Label {
+                                            set_label: "Reveal in Files",
+                                        },
+                                    },
+                                },
+                                #[local_ref]
+                                star_toggle -> gtk::ToggleButton {},
+                                #[local_ref]
+                                archive_toggle -> gtk::ToggleButton {},
                             },
+
                             gtk::Label {
                                 #[watch]
                                 set_label: &model.copy_status,
@@ -2433,6 +2535,7 @@ impl SimpleComponent for Library {
             button.set_child(Some(&content));
             button.set_accessible_role(gtk4::AccessibleRole::Checkbox);
             button.update_property(&[gtk4::accessible::Property::Label("Starred only")]);
+            button.add_css_class("sm-pill");
             button.set_tooltip_text(Some("Show starred skills only"));
             let toggle_sender = sender.input_sender().clone();
             button.connect_toggled(move |btn| {
@@ -2451,6 +2554,7 @@ impl SimpleComponent for Library {
             button.set_child(Some(&content));
             button.set_accessible_role(gtk4::AccessibleRole::Checkbox);
             button.update_property(&[gtk4::accessible::Property::Label("Show archived")]);
+            button.add_css_class("sm-pill");
             button.set_tooltip_text(Some("Show archived skills"));
             let toggle_sender = sender.input_sender().clone();
             button.connect_toggled(move |btn| {
@@ -2504,6 +2608,7 @@ impl SimpleComponent for Library {
             button.set_label("Group by category");
             button.set_accessible_role(gtk4::AccessibleRole::Checkbox);
             button.update_property(&[gtk4::accessible::Property::Label("Group by category")]);
+            button.add_css_class("sm-pill");
             button.set_tooltip_text(Some("Group skills under category headings"));
             let toggle_sender = sender.input_sender().clone();
             button.connect_toggled(move |btn| {
@@ -2528,6 +2633,9 @@ impl SimpleComponent for Library {
             ToggleKind::Archive,
             sender.input_sender(),
         );
+        star_toggle_widget.add_css_class("sm-outline");
+        star_toggle_widget.add_css_class("sm-star-toggle");
+        archive_toggle_widget.add_css_class("sm-outline");
 
         // Born-with-correct-preview: compute BEFORE `view_output!`
         // constructs the watched Contents label (see
@@ -2562,6 +2670,15 @@ impl SimpleComponent for Library {
         annotation_entry_widget.set_tooltip_text(Some("Annotation text for the selected skill"));
         let initial_selected_ids: Vec<String> = selected_id.iter().cloned().collect();
         let initial_batch_text = batch_count_text(initial_selected_ids.len());
+        let initial_meta = format!("{} · v{}", snapshot.project, snapshot.version);
+        let initial_tags_line = if snapshot.tags == "—" {
+            String::new()
+        } else {
+            format!("Tags: {}", snapshot.tags)
+        };
+        let initial_footer_text = format!("{} skills", filtered_rows.len());
+        let inspector_tile_widget = avatar_tile(&snapshot.name, 48);
+        inspector_tile_widget.add_css_class("sm-avatar-large");
 
         let mut model = Library {
             source: init.source,
@@ -2589,6 +2706,10 @@ impl SimpleComponent for Library {
             inspector_project: snapshot.project,
             inspector_version: snapshot.version,
             inspector_tags: snapshot.tags,
+            inspector_meta: initial_meta,
+            inspector_tags_line: initial_tags_line,
+            footer_text: initial_footer_text,
+            inspector_avatar: inspector_tile_widget.clone(),
             // Computed before construction (see `fetch_inspector_body`
             // on `init` above): the watched Contents label is born
             // with the real preview, not the placeholder.
@@ -2610,6 +2731,11 @@ impl SimpleComponent for Library {
             archive_toggle: archive_toggle_widget.clone(),
             star_text: star_text_widget.clone(),
             archive_text: archive_text_widget.clone(),
+            starred_toggle: starred_toggle_widget.clone(),
+            archived_toggle: archived_toggle_widget.clone(),
+            group_toggle: group_toggle_widget.clone(),
+            project_filter_dropdown: project_filter_dropdown_widget.clone(),
+            collections_dropdown: collections_dropdown_widget.clone(),
             expected_star_echoes: VecDeque::new(),
             expected_archive_echoes: VecDeque::new(),
         };
@@ -2663,18 +2789,8 @@ impl SimpleComponent for Library {
                 });
         }
 
-        // Imperative decorative widgets (icon tiles) handed to the
-        // view via #[local_ref] — avoids view! icon-name plumbing.
-        let inspector_tile_widget = {
-            let tile = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-            tile.add_css_class("sm-icon-tile");
-            tile.set_valign(gtk4::Align::Center);
-            let icon = gtk4::Image::from_icon_name("text-x-generic-symbolic");
-            icon.set_valign(gtk4::Align::Center);
-            icon.set_accessible_role(gtk4::AccessibleRole::Presentation);
-            tile.append(&icon);
-            tile
-        };
+        // Imperative decorative widgets (empty-state icon) handed to
+        // the view via #[local_ref].
         let empty_icon_widget = gtk4::Image::from_icon_name("folder-open-symbolic");
         empty_icon_widget.add_css_class("sm-empty-icon");
         empty_icon_widget.set_pixel_size(64);
@@ -2959,6 +3075,29 @@ impl SimpleComponent for Library {
                 self.rebuild_store();
                 self.sync_inspector(true);
             }
+            LibraryMsg::ClearSearchFilters => {
+                // Reset search + every filter control. Programmatic
+                // widget changes echo their own messages; those arms
+                // are idempotent against the state reset here.
+                self.search_entry.set_text("");
+                self.starred_toggle.set_active(false);
+                self.archived_toggle.set_active(false);
+                self.group_toggle.set_active(false);
+                self.project_filter_dropdown.set_selected(0);
+                if self.collections_dropdown.selected() != 0 {
+                    self.collections_dropdown.set_selected(0);
+                }
+                self.source.set_collection_filter(None);
+                self.query.clear();
+                self.filter.starred_only = false;
+                self.filter.show_archived = false;
+                self.filter.project_filter = None;
+                self.filter.group_by_category = false;
+                self.copy_status.clear();
+                self.refresh_rows();
+                self.rebuild_store();
+                self.sync_inspector(true);
+            }
             LibraryMsg::OpenSnapDialog => self.open_snap_dialog(&sender),
             LibraryMsg::Refresh => {
                 // Same path as a search rebuild (rows re-read from the
@@ -3101,6 +3240,19 @@ mod tests {
         assert_eq!(
             clipboard.texts(),
             ["~/.agents/skills/pdf-processing/SKILL.md".to_string()]
+        );
+    }
+
+    #[test]
+    fn snap_save_status_prefers_the_failing_action() {
+        let path = std::path::Path::new("/tmp/snap.png");
+        assert_eq!(
+            snap_save_status(path, Ok::<(), String>(())),
+            "Saved to /tmp/snap.png and copied."
+        );
+        assert_eq!(
+            snap_save_status(path, Err::<(), &str>("wl-copy not found")),
+            "Copy failed: wl-copy not found — saved to /tmp/snap.png"
         );
     }
 
