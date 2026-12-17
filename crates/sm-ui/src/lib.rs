@@ -33,6 +33,7 @@ pub mod settings_model;
 pub mod store_source;
 pub mod tasks_model;
 pub mod theme;
+pub mod ui_kit;
 pub mod updates;
 
 use std::sync::Arc;
@@ -113,20 +114,28 @@ pub fn run(
     initial: InitialAction,
     clipboard: Arc<dyn sm_domain::ClipboardPort>,
 ) {
-    relm4::RelmApp::new("app.skillmanager.SkillManager").run::<app::App>(app::AppInit {
-        source,
-        quick_source,
-        settings_source,
-        tasks_source,
-        updates_source,
-        commands_source,
-        packages_source,
-        window_source,
-        snap,
-        initial,
-        clipboard,
-        watcher,
-        opener,
-        hotkeys,
-    });
+    // GApplication parses the process command line and rejects CLI flags it
+    // does not own (such as `--activate`). sm-app already parsed the CLI and
+    // mapped it to `initial`, so hand GTK only the program name.
+    let argv0 = std::env::args()
+        .next()
+        .unwrap_or_else(|| "skill-manager".into());
+    relm4::RelmApp::new("app.skillmanager.SkillManager")
+        .with_args(vec![argv0])
+        .run::<app::App>(app::AppInit {
+            source,
+            quick_source,
+            settings_source,
+            tasks_source,
+            updates_source,
+            commands_source,
+            packages_source,
+            window_source,
+            snap,
+            initial,
+            clipboard,
+            watcher,
+            opener,
+            hotkeys,
+        });
 }

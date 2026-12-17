@@ -224,6 +224,8 @@ pub struct App {
     )>,
     watcher_roots: Vec<PathBuf>,
     hotkeys: Arc<dyn sm_domain::HotkeyPort>,
+    /// Persistent banner under the header while the watcher is off.
+    watcher_banner: adw::Banner,
 }
 
 /// Shipped app icon name (installed by the .deb into
@@ -241,6 +243,18 @@ pub fn brand_icon_name(theme_has_app_icon: bool) -> (&'static str, i32) {
     } else {
         (BRAND_ICON_FALLBACK, 16)
     }
+}
+
+/// Persistent banner shown while filesystem watching is off: the
+/// durable counterpart to the one-shot failure toast (GNOME HIG:
+/// never rely on transient notifications alone).
+pub const WATCHING_OFF_BANNER: &str =
+    "File watching is off — new skills appear after you rescan a project.";
+
+/// Toast copy when starting/restarting the watcher fails (action
+/// named first, matching the other failure strings).
+pub fn watcher_failure_toast(error: &str) -> String {
+    format!("File watching failed: {error}")
 }
 
 /// Clamp a toast message to a displayable length: trim, and if the
@@ -364,8 +378,22 @@ impl App {
         self.toast_overlay.add_toast(toast);
     }
 
+    /// Show or hide the persistent watching-off banner (tooltip
+    /// carries the concrete error when there is one).
+    fn show_watcher_banner(&self, revealed: bool, detail: Option<&str>) {
+        if revealed {
+            self.watcher_banner.set_title(WATCHING_OFF_BANNER);
+            self.watcher_banner.set_tooltip_text(detail);
+        } else {
+            self.watcher_banner.set_tooltip_text(None);
+        }
+        self.watcher_banner.set_revealed(revealed);
+    }
+
     /// (Re)start the filesystem watcher with `roots` (dropping the old
-    /// watcher first). Failures toast and continue without watching.
+    /// watcher first). Failures toast, reveal the persistent banner
+    /// and continue without watching; a successful rebuild hides the
+    /// banner.
     fn rebuild_watcher(&mut self, roots: Vec<PathBuf>) {
         if !watcher_rebuild_needed(&self.watcher_roots, &roots) && self.watcher.is_some() {
             return;
@@ -373,9 +401,14 @@ impl App {
         self.watcher = None;
         self.watcher_roots = roots.clone();
         match sm_core::watcher::start_watching(roots) {
-            Ok(pair) => self.watcher = Some(pair),
+            Ok(pair) => {
+                self.watcher = Some(pair);
+                self.show_watcher_banner(false, None);
+            }
             Err(error) => {
-                self.show_toast(&format!("File watching unavailable: {error}"));
+                let error_text = error.to_string();
+                self.show_watcher_banner(true, Some(&error_text));
+                self.show_toast(&watcher_failure_toast(&error_text));
             }
         }
     }
@@ -446,6 +479,7 @@ fn brand_block() -> gtk4::Box {
     title.set_xalign(0.0);
     title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
     title.add_css_class("title-2");
+    title.add_css_class("sm-brand-title");
     let version = gtk4::Label::new(Some(&format!("Version {}", env!("CARGO_PKG_VERSION"))));
     version.set_xalign(0.0);
     version.set_ellipsize(gtk4::pango::EllipsizeMode::End);
@@ -472,6 +506,7 @@ fn nav_button(
 ) -> gtk4::ToggleButton {
     let label = page.title();
     let button = gtk4::ToggleButton::new();
+    button.add_css_class("sm-nav-button");
     let content = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
     let image = gtk4::Image::from_icon_name(icon_name);
     image.add_css_class(tint_class);
@@ -510,7 +545,8 @@ impl SimpleComponent for App {
         #[root]
         adw::ApplicationWindow {
             set_title: Some("SkillManager"),
-            set_default_size: (1200, 760),
+            set_default_size: (1280, 800),
+            add_css_class: "sm-app-window",
 
             #[name(app_toolbar)]
             adw::ToolbarView {
@@ -744,6 +780,10 @@ impl SimpleComponent for App {
             &nav_sender,
         );
 
+        let watcher_banner = adw::Banner::new(WATCHING_OFF_BANNER);
+        watcher_banner.set_revealed(false);
+        watcher_banner.add_css_class("sm-watching-banner");
+
         let mut model = App {
             page: initial_page,
             library,
@@ -759,6 +799,7 @@ impl SimpleComponent for App {
             watcher: initial_watcher,
             watcher_roots: initial_watcher_roots,
             hotkeys: Arc::clone(&init.hotkeys),
+            watcher_banner: watcher_banner.clone(),
         };
 
         let library_page_widget = model.library.widget().clone();
@@ -808,10 +849,14 @@ impl SimpleComponent for App {
 
             let header_bar = adw::HeaderBar::new();
             header_bar.set_show_title(false);
+            header_bar.add_css_class("sm-header-bar");
             header_bar.pack_start(&brand_block_widget);
             header_bar.pack_start(&nav_box);
 
             widgets.app_toolbar.add_top_bar(&header_bar);
+            // Added after the header so it renders directly below it
+            // (AdwToolbarView stacks top bars in insertion order).
+            widgets.app_toolbar.add_top_bar(&watcher_banner);
         }
 
         // Radio-group the header pills so exactly one page is active
@@ -844,7 +889,8 @@ impl SimpleComponent for App {
         // timeout for the model's lifetime (intentionally never
         // removed — the source lives as long as the app).
         if let Some(error) = &watcher_error {
-            model.show_toast(&format!("File watching unavailable: {error}"));
+            model.show_watcher_banner(true, Some(error));
+            model.show_toast(&watcher_failure_toast(error));
         }
         if let Some(error) = &hotkey_register_error {
             model.show_toast(&format!("Global hotkeys unavailable: {error}"));
@@ -932,6 +978,7 @@ impl SimpleComponent for App {
                 if disconnected {
                     self.watcher = None;
                     self.watcher_roots.clear();
+                    self.show_watcher_banner(true, Some("the watcher stopped"));
                 } else if noticed {
                     self.library
                         .sender()
@@ -984,6 +1031,18 @@ mod tests {
         assert_eq!(appearance_next("light"), "system");
         assert_eq!(appearance_next("bogus"), "system");
         assert_eq!(appearance_next(""), "system");
+    }
+
+    #[test]
+    fn watcher_failure_copy_and_banner() {
+        assert_eq!(
+            watcher_failure_toast("inotify watch limit reached"),
+            "File watching failed: inotify watch limit reached"
+        );
+        assert_eq!(
+            WATCHING_OFF_BANNER,
+            "File watching is off — new skills appear after you rescan a project."
+        );
     }
 
     #[test]

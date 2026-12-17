@@ -33,6 +33,8 @@ pub fn css() -> String {
 .sm-pill-selected { background-color: @accent_bg_color; color: @accent_fg_color; transition: background 150ms ease; }
 .sm-metadata-label { color: alpha(@view_fg_color, 0.55); font-weight: 600; }
 .sm-row-selected { background-color: alpha(@accent_color, 0.12); box-shadow: inset 3px 0 0 @accent_color; transition: background 150ms ease; }
+.sm-row-error { background-color: alpha(@error_color, 0.08); }
+.sm-package-error { color: @error_color; }
 .sm-group-header { background-color: alpha(@view_fg_color, 0.06); }
 .sm-batch-bar { background-color: alpha(@accent_color, 0.12); border-radius: 8px; padding: 6px; }
 .sm-picked-swatch { border-radius: 6px; border: 1px solid alpha(@view_fg_color, 0.35); }
@@ -47,6 +49,72 @@ pub fn css() -> String {
 .sm-chip-dark { background-color: black; }
 .sm-empty-icon { color: @accent_color; }
 .sm-status-icon { color: @accent_color; }
+
+/* Redesign design system: adaptive named colours only. */
+window.sm-app-window { background-color: @window_bg_color; }
+headerbar.sm-header-bar { background-color: @window_bg_color; border-bottom: 1px solid alpha(@view_fg_color, 0.08); box-shadow: none; }
+.sm-brand-title { font-size: 16px; font-weight: 800; }
+.sm-page-heading { font-size: 24px; font-weight: 800; }
+.sm-card { background-color: @card_bg_color; border: 1px solid alpha(@view_fg_color, 0.10); border-radius: 12px; padding: 16px; }
+.sm-card-title { font-size: 15px; font-weight: 700; }
+.sm-section-heading { font-size: 15px; font-weight: 700; }
+.sm-card-list { background-color: transparent; }
+.sm-card-row { background-color: @card_bg_color; border: 1px solid alpha(@view_fg_color, 0.10); border-radius: 10px; margin-bottom: 8px; }
+.sm-card-row:hover { background-color: alpha(@view_fg_color, 0.04); }
+.sm-card-row.sm-row-error { background-color: alpha(@error_color, 0.08); }
+.sm-avatar { border-radius: 10px; font-weight: 700; font-size: 15px; }
+.sm-avatar-blue { background-color: alpha(@blue_3, 0.18); color: @view_fg_color; }
+.sm-avatar-green { background-color: alpha(@green_3, 0.20); color: @view_fg_color; }
+.sm-avatar-orange { background-color: alpha(@orange_3, 0.18); color: @view_fg_color; }
+.sm-avatar-purple { background-color: alpha(@purple_3, 0.18); color: @view_fg_color; }
+.sm-avatar-yellow { background-color: alpha(@yellow_3, 0.22); color: @view_fg_color; }
+.sm-badge { border-radius: 16px; padding: 14px; background-color: alpha(@accent_color, 0.15); color: @accent_color; }
+.sm-badge-success { background-color: alpha(@success_color, 0.16); color: @success_color; }
+.sm-badge-warning { background-color: alpha(@warning_color, 0.18); color: @warning_color; }
+.sm-badge-error { background-color: alpha(@error_color, 0.12); color: @error_color; }
+.sm-badge-neutral { background-color: alpha(@view_fg_color, 0.08); color: @view_fg_color; }
+button.sm-nav-button { background-image: none; background-color: alpha(@view_fg_color, 0.06); border: 1px solid transparent; border-radius: 999px; padding: 6px 16px; box-shadow: none; }
+button.sm-nav-button:hover { background-color: alpha(@view_fg_color, 0.10); }
+button.sm-nav-button.sm-nav-selected { background-image: none; background-color: @accent_bg_color; color: @accent_fg_color; border-color: @accent_bg_color; }
+button.sm-pill { border-radius: 999px; padding: 6px 14px; }
+button.sm-outline { background-image: none; background-color: @card_bg_color; border: 1px solid alpha(@view_fg_color, 0.14); }
+button.sm-outline:hover { background-color: alpha(@view_fg_color, 0.04); }
+button.sm-soft-destructive { background-image: none; background-color: alpha(@error_color, 0.10); color: @error_color; }
+button.sm-soft-destructive:hover { background-color: alpha(@error_color, 0.16); }
+button.sm-soft-accent { background-image: none; background-color: alpha(@accent_color, 0.12); color: @accent_color; }
+button.sm-starred-on { background-image: none; background-color: alpha(@warning_color, 0.18); color: @view_fg_color; }
+button.sm-format-button { border-radius: 999px; padding: 5px 12px; background-image: none; background-color: @card_bg_color; border: 1px solid alpha(@view_fg_color, 0.12); }
+button.sm-format-button.sm-pill-selected { background-color: @accent_bg_color; color: @accent_fg_color; border-color: @accent_bg_color; }
+.sm-placeholder-card { background-color: alpha(@view_fg_color, 0.03); border: 1px dashed alpha(@view_fg_color, 0.16); border-radius: 10px; padding: 16px; }
+.sm-watching-banner { background-color: alpha(@error_color, 0.08); border-bottom: 1px solid alpha(@error_color, 0.25); }
+.sk-row { background-color: @card_bg_color; border: 1px solid alpha(@view_fg_color, 0.10); border-radius: 10px; padding: 2px 6px; }
+.sk-row.sm-row-selected { background-color: alpha(@accent_color, 0.12); border: 1px solid alpha(@accent_color, 0.55); box-shadow: inset 3px 0 0 @accent_color; }
+.sk-row.sm-group-header { background-color: alpha(@view_fg_color, 0.05); border-color: transparent; border-radius: 8px; box-shadow: none; }
+.sm-card-row.sm-row-selected { background-color: alpha(@accent_color, 0.10); border: 1px solid alpha(@accent_color, 0.55); box-shadow: inset 3px 0 0 @accent_color; }
+.sm-update-pill { background-color: alpha(@warning_color, 0.20); color: @view_fg_color; border-radius: 999px; padding: 1px 10px; font-size: 11px; font-weight: 700; }
+.sm-status-panel { background-color: alpha(@view_fg_color, 0.045); border: 1px solid alpha(@view_fg_color, 0.10); border-radius: 10px; padding: 4px; }
+.sm-command-chip { background-color: alpha(@view_fg_color, 0.06); border: 1px solid alpha(@view_fg_color, 0.10); border-radius: 999px; padding: 2px 4px 2px 12px; margin-right: 6px; margin-bottom: 6px; }
+.sm-command-chip button { padding: 2px 6px; min-height: 0; min-width: 0; background: none; border: none; box-shadow: none; }
+button.sm-pill { background-image: none; background-color: transparent; border: 1px solid alpha(@view_fg_color, 0.12); border-radius: 999px; padding: 5px 14px; }
+button.sm-pill:checked { background-color: @accent_bg_color; color: @accent_fg_color; border-color: @accent_bg_color; }
+button.sm-pill:checked image { color: @accent_fg_color; }
+button.sm-link-button { background-image: none; background-color: transparent; border: none; box-shadow: none; padding: 0; min-height: 0; color: @accent_color; }
+button.sm-link-button:hover { text-decoration-line: underline; }
+button.sm-link-destructive { background-image: none; background-color: transparent; border: none; box-shadow: none; padding: 0; min-height: 0; color: @error_color; }
+button.sm-link-destructive:hover { text-decoration-line: underline; }
+.sm-avatar-large { border-radius: 12px; font-size: 20px; }
+.sm-row-star { color: alpha(@view_fg_color, 0.20); }
+.sm-row-star.sm-row-star-on { color: @warning_color; }
+.sm-inspector-title { font-size: 20px; font-weight: 800; }
+.sm-file-chip { background-color: alpha(@view_fg_color, 0.06); border: 1px solid alpha(@view_fg_color, 0.12); border-radius: 999px; padding: 2px 10px; }
+.sm-content-card { background-color: alpha(@view_fg_color, 0.025); border: 1px solid alpha(@view_fg_color, 0.09); border-radius: 10px; padding: 12px; }
+.sm-search-entry { border-radius: 10px; }
+.sm-compact .sm-avatar { font-size: 12px; border-radius: 8px; }
+.sm-dialog-window { background-color: @window_bg_color; }
+.sm-dialog-surface { background-color: @card_bg_color; border-radius: 14px; padding: 20px; }
+.sm-field-label { font-size: 11px; font-weight: 700; color: alpha(@view_fg_color, 0.55); }
+button.sm-outline:checked { background-color: alpha(@accent_color, 0.14); border-color: alpha(@accent_color, 0.55); }
+button.sm-star-toggle:checked { background-color: alpha(@warning_color, 0.22); color: @view_fg_color; border-color: alpha(@warning_color, 0.55); }
 "
     .to_string()
 }
@@ -183,6 +251,8 @@ mod tests {
             ".sm-pill-selected",
             ".sm-metadata-label",
             ".sm-row-selected",
+            ".sm-row-error",
+            ".sm-package-error",
             ".sm-group-header",
             ".sm-batch-bar",
             ".sm-picked-swatch",

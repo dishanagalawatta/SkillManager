@@ -24,6 +24,7 @@ use crate::quick_copy_model::{
     HistoryRow, QuickCopySource, QuickProjectRow, QuickSkillRow, client_logo, copy_status_for,
     format_time, history_preview, reference_for, sync_overview_headline, sync_overview_text,
 };
+use crate::ui_kit::{avatar_tile, icon_button, section_heading};
 
 /// Decoded logo texture for a client, cached per client (embedded
 /// PNGs decode once per process). Runs on the main thread at pill
@@ -155,8 +156,9 @@ pub struct QuickCopy {
     selected_deploy_skill: usize,
     selected_deploy_project: usize,
     deploy_symlink: bool,
-    command_skills_list: gtk4::ListBox,
+    command_skills_list: gtk4::FlowBox,
     commands_dropdown: gtk4::DropDown,
+    header_count_text: String,
     command_entry: gtk4::Entry,
     history_list: gtk4::ListBox,
     history_rows: Vec<HistoryRow>,
@@ -223,19 +225,25 @@ impl QuickCopy {
         let window = gtk4::Window::new();
         window.set_title(Some("Edit command"));
         window.set_modal(true);
-        window.set_default_size(440, 230);
+        window.set_default_size(480, 300);
+        window.add_css_class("sm-dialog-window");
         if let Some(parent) = &parent {
             window.set_transient_for(Some(parent));
             window.set_destroy_with_parent(true);
         }
 
-        let content = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
-        content.set_margin_all(14);
+        let content = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+        content.add_css_class("sm-dialog-surface");
 
         let heading = gtk4::Label::new(Some("Edit command"));
         heading.set_xalign(0.0);
         heading.add_css_class("title-2");
         content.append(&heading);
+
+        let name_caption = gtk4::Label::new(Some("Command name"));
+        name_caption.set_xalign(0.0);
+        name_caption.add_css_class("sm-field-label");
+        content.append(&name_caption);
 
         let name_entry = gtk4::Entry::new();
         name_entry.set_text(&command.name);
@@ -269,7 +277,14 @@ impl QuickCopy {
             });
         }
 
+        let icon_caption = gtk4::Label::new(Some("Icon (emoji or text)"));
+        icon_caption.set_xalign(0.0);
+        icon_caption.add_css_class("sm-field-label");
+        content.append(&icon_caption);
+
         let icon_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        emoji_button.add_css_class("sm-outline");
+        icon_entry.set_hexpand(true);
         icon_row.append(&icon_entry);
         icon_row.append(&emoji_button);
         content.append(&icon_row);
@@ -310,9 +325,12 @@ impl QuickCopy {
             });
         }
 
+        cancel_button.add_css_class("sm-outline");
         let action_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-        action_row.append(&cancel_button);
+        action_row.set_margin_top(6);
+        cancel_button.set_hexpand(true);
         save_button.set_hexpand(true);
+        action_row.append(&cancel_button);
         action_row.append(&save_button);
         content.append(&action_row);
 
@@ -363,29 +381,24 @@ fn fill_dropdown(dropdown: &gtk4::DropDown, labels: &[String], selected: usize) 
     }
 }
 
-/// One command-skill row: display name + Remove button.
-fn command_skill_row(
+/// One command-skill chip: display name + a small remove button.
+fn command_skill_chip(
     skill_id: &str,
     display_name: &str,
     sender: &relm4::Sender<QuickCopyMsg>,
-) -> gtk4::ListBoxRow {
-    let content = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-    content.set_margin_start(12);
-    content.set_margin_end(12);
-    content.set_margin_top(6);
-    content.set_margin_bottom(6);
+) -> gtk4::Box {
+    let chip = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+    chip.add_css_class("sm-command-chip");
 
-    let name_label = gtk4::Label::new(None);
-    name_label.set_text(display_name);
-    name_label.set_xalign(0.0);
-    name_label.set_hexpand(true);
+    let name_label = gtk4::Label::new(Some(display_name));
+    name_label.set_valign(gtk4::Align::Center);
     name_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-    name_label.add_css_class("sm-skill-name");
-    content.append(&name_label);
+    chip.append(&name_label);
 
     let remove_button = gtk4::Button::new();
-    remove_button.set_label("Remove");
+    remove_button.set_icon_name("window-close-symbolic");
     remove_button.set_valign(gtk4::Align::Center);
+    remove_button.add_css_class("flat");
     let accessible = format!("Remove {display_name} from command");
     remove_button.set_tooltip_text(Some(&accessible));
     remove_button.update_property(&[gtk4::accessible::Property::Label(&accessible)]);
@@ -394,16 +407,12 @@ fn command_skill_row(
     remove_button.connect_clicked(move |_| {
         button_sender.emit(QuickCopyMsg::RemoveCommandSkill(remove_id.clone()));
     });
-    content.append(&remove_button);
-
-    let row = gtk4::ListBoxRow::new();
-    row.set_child(Some(&content));
-    row.set_focusable(true);
-    row
+    chip.append(&remove_button);
+    chip
 }
 
 fn fill_command_skills(
-    list: &gtk4::ListBox,
+    list: &gtk4::FlowBox,
     skill_ids: &[String],
     skills: &[QuickSkillRow],
     all_skills: &[QuickSkillRow],
@@ -414,27 +423,21 @@ fn fill_command_skills(
     }
     for skill_id in skill_ids {
         let display = skill_display_name(skill_id, skills, all_skills);
-        list.append(&command_skill_row(skill_id, &display, sender));
+        list.append(&command_skill_chip(skill_id, &display, sender));
     }
 }
 
-/// One imperative skill row: name + path secondary, trailing Copy
-/// button. Built per (re)fill — counts are small, no factory needed.
+/// One imperative skill row: avatar tile + name/path, trailing Copy
+/// button.
 fn skill_row(skill: &QuickSkillRow, sender: &relm4::Sender<QuickCopyMsg>) -> gtk4::ListBoxRow {
-    let content = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let content = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
     content.set_margin_start(12);
     content.set_margin_end(12);
-    content.set_margin_top(6);
-    content.set_margin_bottom(6);
+    content.set_margin_top(8);
+    content.set_margin_bottom(8);
 
-    // Leading icon tile (same treatment as Library rows).
-    let tile = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-    tile.add_css_class("sm-icon-tile");
-    tile.set_valign(gtk4::Align::Center);
-    let tile_icon = gtk4::Image::from_icon_name("text-x-generic-symbolic");
-    tile_icon.set_valign(gtk4::Align::Center);
-    tile_icon.set_accessible_role(gtk4::AccessibleRole::Presentation);
-    tile.append(&tile_icon);
+    let tile = avatar_tile(&skill.name, 36);
+    content.append(&tile);
 
     let text_box = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
     text_box.set_hexpand(true);
@@ -456,16 +459,7 @@ fn skill_row(skill: &QuickSkillRow, sender: &relm4::Sender<QuickCopyMsg>) -> gtk
     text_box.append(&name_label);
     text_box.append(&path_label);
 
-    let copy_button = gtk4::Button::new();
-    let copy_content = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-    let copy_icon = gtk4::Image::from_icon_name("edit-copy-symbolic");
-    copy_icon.set_valign(gtk4::Align::Center);
-    copy_icon.set_accessible_role(gtk4::AccessibleRole::Presentation);
-    let copy_text = gtk4::Label::new(Some("Copy"));
-    copy_content.append(&copy_icon);
-    copy_content.append(&copy_text);
-    copy_button.set_child(Some(&copy_content));
-    copy_button.set_valign(gtk4::Align::Center);
+    let copy_button = icon_button("Copy", "edit-copy-symbolic", &["sm-outline"]);
     copy_button.set_tooltip_text(Some(&format!("Copy reference for {}", skill.name)));
     // Visible text is just "Copy" (repeated on every row), so give each
     // button a distinguishing accessible name.
@@ -477,13 +471,13 @@ fn skill_row(skill: &QuickSkillRow, sender: &relm4::Sender<QuickCopyMsg>) -> gtk
         button_sender.emit(QuickCopyMsg::CopySkill(skill_id.clone()));
     });
 
-    content.append(&tile);
     content.append(&text_box);
     content.append(&copy_button);
 
     let row = gtk4::ListBoxRow::new();
     row.set_child(Some(&content));
     row.set_focusable(true);
+    row.add_css_class("sm-card-row");
     row
 }
 
@@ -578,6 +572,7 @@ fn fill_sync_rows(
             let pull_button = gtk4::Button::new();
             pull_button.set_label("Pull");
             pull_button.set_valign(gtk4::Align::Center);
+            pull_button.add_css_class("sm-outline");
             let accessible = format!("Pull latest changes for {}", summary.project_name);
             pull_button.set_tooltip_text(Some(&accessible));
             pull_button.update_property(&[gtk4::accessible::Property::Label(&accessible)]);
@@ -595,17 +590,36 @@ fn fill_sync_rows(
     }
 }
 
-/// Replace the ListBox contents with `skills` (project switch).
+/// Replace the ListBox contents with `skills` (project switch),
+/// highlighting `selected`.
 fn fill_skills_list(
     list: &gtk4::ListBox,
     skills: &[QuickSkillRow],
+    selected: usize,
     sender: &relm4::Sender<QuickCopyMsg>,
 ) {
     while let Some(child) = list.first_child() {
         list.remove(&child);
     }
-    for skill in skills {
-        list.append(&skill_row(skill, sender));
+    for (index, skill) in skills.iter().enumerate() {
+        let row = skill_row(skill, sender);
+        if index == selected {
+            row.add_css_class("sm-row-selected");
+        }
+        list.append(&row);
+    }
+}
+
+/// Move the selected-row highlight without rebuilding the rows.
+fn highlight_selected_skill(list: &gtk4::ListBox, selected: usize) {
+    let mut index = 0;
+    while let Some(row) = list.row_at_index(index) {
+        if index as usize == selected {
+            row.add_css_class("sm-row-selected");
+        } else {
+            row.remove_css_class("sm-row-selected");
+        }
+        index += 1;
     }
 }
 
@@ -618,50 +632,68 @@ impl SimpleComponent for QuickCopy {
     view! {
         gtk::Box {
             set_orientation: gtk::Orientation::Vertical,
+            set_hexpand: true,
+            set_vexpand: true,
+
+            gtk::ScrolledWindow {
+            set_vexpand: true,
+            set_hexpand: true,
+
+            gtk::Box {
+            set_orientation: gtk::Orientation::Vertical,
             set_spacing: 12,
             set_margin_all: 24,
             set_focusable: true,
-
-            gtk::Label {
-                set_label: "QuickCopy",
-                set_xalign: 0.0,
-                add_css_class: "title-1",
-            },
 
             gtk::Box {
                 set_orientation: gtk::Orientation::Horizontal,
                 set_spacing: 12,
 
-                gtk::Box {
-                    set_orientation: gtk::Orientation::Vertical,
-                    set_spacing: 4,
-                    gtk::Label {
-                        set_label: "Project",
-                        set_xalign: 0.0,
-                        add_css_class: "caption",
-                        add_css_class: "sm-page-subtitle",
-                    },
-                    #[local_ref]
-                    project_dropdown -> gtk::DropDown {},
+                gtk::Label {
+                    set_label: "QuickCopy",
+                    set_xalign: 0.0,
+                    set_hexpand: true,
+                    add_css_class: "title-1",
                 },
 
-                gtk::Box {
-                    set_orientation: gtk::Orientation::Vertical,
-                    set_spacing: 4,
-                    gtk::Label {
-                        set_label: "Format",
-                        set_xalign: 0.0,
-                        add_css_class: "caption",
-                        add_css_class: "sm-page-subtitle",
-                    },
-                    #[local_ref]
-                    pills_box -> gtk::Box {},
+                gtk::Label {
+                    #[watch]
+                    set_label: &model.header_count_text,
+                    set_valign: gtk::Align::Center,
+                    add_css_class: "caption",
+                    add_css_class: "sm-page-subtitle",
                 },
             },
 
+            gtk::Box {
+                set_orientation: gtk::Orientation::Horizontal,
+                set_spacing: 10,
+
+                gtk::Label {
+                    set_label: "Project",
+                    set_valign: gtk::Align::Center,
+                    add_css_class: "caption",
+                    add_css_class: "sm-metadata-label",
+                },
+
+                #[local_ref]
+                project_dropdown -> gtk::DropDown {},
+
+                gtk::Label {
+                    set_label: "Format",
+                    set_valign: gtk::Align::Center,
+                    set_margin_start: 10,
+                    add_css_class: "caption",
+                    add_css_class: "sm-metadata-label",
+                },
+
+                #[local_ref]
+                pills_box -> gtk::Box {},
+            },
+
             gtk::ScrolledWindow {
-                set_vexpand: true,
                 set_hexpand: true,
+                set_min_content_height: 196,
                 #[local_ref]
                 skills_box -> gtk::ListBox {}
             },
@@ -681,6 +713,7 @@ impl SimpleComponent for QuickCopy {
                 commands_dropdown -> gtk::DropDown {},
                 gtk::Button {
                     set_label: "Edit",
+                    add_css_class: "sm-outline",
                     set_tooltip_text: Some("Edit the selected command's name and icon"),
                     connect_clicked[sender] => move |_| {
                         sender.input(QuickCopyMsg::EditCommandClicked);
@@ -692,27 +725,29 @@ impl SimpleComponent for QuickCopy {
                 create_command_box -> gtk::Box {},
             },
             gtk::Box {
-                set_orientation: gtk::Orientation::Vertical,
-                set_spacing: 4,
-                #[local_ref]
-                command_skills_box -> gtk::ListBox {}
-            },
-            gtk::Button {
-                set_label: "Add selected skill",
-                set_halign: gtk::Align::Start,
-                set_tooltip_text: Some("Add the selected skill above to the chosen command"),
-                connect_clicked[sender] => move |_| {
-                    sender.input(QuickCopyMsg::AddSelectedSkillToCommand);
+                set_orientation: gtk::Orientation::Horizontal,
+                set_spacing: 8,
+
+                gtk::Label {
+                    set_label: "In command:",
+                    set_valign: gtk::Align::Start,
+                    set_margin_top: 6,
+                    add_css_class: "caption",
+                    add_css_class: "sm-metadata-label",
                 },
+
+                #[local_ref]
+                command_skills_box -> gtk::FlowBox {},
+
+                #[local_ref]
+                add_selected_button -> gtk::Button {},
             },
 
             gtk::Separator {},
 
-            gtk::Label {
-                set_label: "Deploy",
-                set_xalign: 0.0,
-                add_css_class: "title-3",
-            },
+            #[local_ref]
+            deploy_heading -> gtk::Box {},
+
             gtk::Box {
                 set_orientation: gtk::Orientation::Horizontal,
                 set_spacing: 8,
@@ -723,6 +758,14 @@ impl SimpleComponent for QuickCopy {
                 deploy_project_dropdown -> gtk::DropDown {},
                 #[local_ref]
                 deploy_pills_box -> gtk::Box {},
+
+                gtk::Label {
+                    set_label: "Mode: copy files or symlink them into the project. Deploy applies the choice.",
+                    set_valign: gtk::Align::Center,
+                    set_ellipsize: gtk::pango::EllipsizeMode::End,
+                    add_css_class: "caption",
+                    add_css_class: "sm-page-subtitle",
+                },
             },
             gtk::Box {
                 set_orientation: gtk::Orientation::Horizontal,
@@ -730,6 +773,7 @@ impl SimpleComponent for QuickCopy {
 
                 gtk::Button {
                     set_label: "Check status",
+                    add_css_class: "sm-outline",
                     set_tooltip_text: Some("Compare the deployed copy with the source"),
                     connect_clicked[sender] => move |_| {
                         sender.input(QuickCopyMsg::DeployCheckClicked);
@@ -745,6 +789,7 @@ impl SimpleComponent for QuickCopy {
                 },
                 gtk::Button {
                     set_label: "Check all projects",
+                    add_css_class: "sm-outline",
                     set_tooltip_text: Some("Summarise sync status for every project"),
                     connect_clicked[sender] => move |_| {
                         sender.input(QuickCopyMsg::CheckAllClicked);
@@ -769,24 +814,32 @@ impl SimpleComponent for QuickCopy {
 
             gtk::Separator {},
 
-            gtk::Label {
-                set_label: "Clipboard history",
-                set_xalign: 0.0,
-                add_css_class: "title-3",
+            gtk::Box {
+                set_orientation: gtk::Orientation::Horizontal,
+                set_spacing: 8,
+
+                gtk::Label {
+                    set_label: "Clipboard history",
+                    set_xalign: 0.0,
+                    set_hexpand: true,
+                    add_css_class: "title-3",
+                },
+
+                gtk::Button {
+                    set_label: "Clear history",
+                    set_valign: gtk::Align::Center,
+                    add_css_class: "sm-link-destructive",
+                    set_tooltip_text: Some("Forget every clipboard history entry"),
+                    connect_clicked[sender] => move |_| {
+                        sender.input(QuickCopyMsg::ClearHistoryClicked);
+                    },
+                },
             },
             gtk::ScrolledWindow {
                 set_max_content_height: 170,
                 set_propagate_natural_height: true,
                 #[local_ref]
                 history_box -> gtk::ListBox {}
-            },
-            gtk::Button {
-                set_label: "Clear history",
-                set_halign: gtk::Align::Start,
-                set_tooltip_text: Some("Forget every clipboard history entry"),
-                connect_clicked[sender] => move |_| {
-                    sender.input(QuickCopyMsg::ClearHistoryClicked);
-                },
             },
 
             gtk::Revealer {
@@ -805,6 +858,8 @@ impl SimpleComponent for QuickCopy {
                     add_css_class: "sm-page-subtitle",
                 },
             },
+            }
+            }
         }
     }
 
@@ -835,7 +890,8 @@ impl SimpleComponent for QuickCopy {
         // Skill rows box (imperative rows; see `skill_row`).
         let skills_box_widget = gtk4::ListBox::new();
         skills_box_widget.set_selection_mode(gtk4::SelectionMode::None);
-        fill_skills_list(&skills_box_widget, &skills, sender.input_sender());
+        skills_box_widget.add_css_class("sm-card-list");
+        fill_skills_list(&skills_box_widget, &skills, 0, sender.input_sender());
         {
             let activated_sender = sender.input_sender().clone();
             skills_box_widget.connect_row_activated(move |_list, row| {
@@ -876,6 +932,7 @@ impl SimpleComponent for QuickCopy {
         {
             let create_button = gtk4::Button::new();
             create_button.set_label("Create");
+            create_button.add_css_class("sm-outline");
             create_button.set_tooltip_text(Some("Create a command with this name"));
             let entry_for_button = command_entry_widget.clone();
             let create_sender = sender.input_sender().clone();
@@ -886,9 +943,27 @@ impl SimpleComponent for QuickCopy {
             });
             create_command_box_widget.append(&create_button);
         }
-        let command_skills_box_widget = gtk4::ListBox::new();
+        let command_skills_box_widget = gtk4::FlowBox::new();
         command_skills_box_widget.set_selection_mode(gtk4::SelectionMode::None);
+        command_skills_box_widget.set_column_spacing(0);
+        command_skills_box_widget.set_row_spacing(0);
+        command_skills_box_widget.set_max_children_per_line(12);
+        command_skills_box_widget.set_valign(gtk4::Align::Start);
+        command_skills_box_widget.set_hexpand(true);
         let all_skills = init.source.all_skills();
+
+        let add_selected_button_widget =
+            icon_button("Add selected skill", "list-add-symbolic", &["sm-outline"]);
+        add_selected_button_widget
+            .set_tooltip_text(Some("Add the selected skill above to the chosen command"));
+        add_selected_button_widget
+            .update_property(&[gtk4::accessible::Property::Label("Add selected skill")]);
+        {
+            let add_sender = sender.input_sender().clone();
+            add_selected_button_widget.connect_clicked(move |_| {
+                add_sender.emit(QuickCopyMsg::AddSelectedSkillToCommand);
+            });
+        }
         {
             let first_ids: Vec<String> = command_rows
                 .first()
@@ -936,27 +1011,36 @@ impl SimpleComponent for QuickCopy {
             dropdown.set_tooltip_text(Some("Project to deploy into"));
             dropdown
         };
-        let deploy_pills_box_widget = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-        deploy_pills_box_widget.add_css_class("linked");
+        let deploy_heading_widget = section_heading("utilities-terminal-symbolic", "Deploy");
+        let deploy_pills_box_widget = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
         {
             let copy_pill = gtk4::ToggleButton::new();
             copy_pill.set_label("Copy");
+            copy_pill.add_css_class("sm-format-button");
+            copy_pill.add_css_class("sm-pill-selected");
             copy_pill.set_active(true);
             copy_pill.set_tooltip_text(Some("Deploy as a copy"));
             let copy_sender = sender.input_sender().clone();
             copy_pill.connect_toggled(move |btn| {
                 if btn.is_active() {
+                    btn.add_css_class("sm-pill-selected");
                     copy_sender.emit(QuickCopyMsg::DeployModeChanged(false));
+                } else {
+                    btn.remove_css_class("sm-pill-selected");
                 }
             });
             let symlink_pill = gtk4::ToggleButton::new();
             symlink_pill.set_label("Symlink");
+            symlink_pill.add_css_class("sm-format-button");
             symlink_pill.set_group(Some(&copy_pill));
             symlink_pill.set_tooltip_text(Some("Deploy as a symlink to the source"));
             let symlink_sender = sender.input_sender().clone();
             symlink_pill.connect_toggled(move |btn| {
                 if btn.is_active() {
+                    btn.add_css_class("sm-pill-selected");
                     symlink_sender.emit(QuickCopyMsg::DeployModeChanged(true));
+                } else {
+                    btn.remove_css_class("sm-pill-selected");
                 }
             });
             deploy_pills_box_widget.append(&copy_pill);
@@ -966,12 +1050,12 @@ impl SimpleComponent for QuickCopy {
         // Format pills: one radio-grouped toggle per ClientKind,
         // inside a linked box (text-only: no fake brand icons exist
         // for these clients in Adwaita).
-        let pills_box_widget = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-        pills_box_widget.add_css_class("linked");
+        let pills_box_widget = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
         let mut first_pill: Option<gtk4::ToggleButton> = None;
         let mut pills: Vec<(ClientKind, gtk4::ToggleButton)> = Vec::new();
         for kind in ClientKind::ALL {
             let pill = gtk4::ToggleButton::new();
+            pill.add_css_class("sm-format-button");
             // Real brand logo in a chip box (dark backing only for
             // the white-recoloured marks) + text label.
             let logo = client_logo(kind);
@@ -1014,6 +1098,7 @@ impl SimpleComponent for QuickCopy {
         // Deploy-overview rows list (imperative; see fill_sync_rows).
         let sync_box_widget = gtk4::ListBox::new();
         sync_box_widget.set_selection_mode(gtk4::SelectionMode::None);
+        sync_box_widget.add_css_class("sm-status-panel");
 
         // Clipboard history list (imperative rows; see fill_history).
         let history_rows = init.source.history(50);
@@ -1021,6 +1106,8 @@ impl SimpleComponent for QuickCopy {
         history_box_widget.set_selection_mode(gtk4::SelectionMode::None);
         fill_history(&history_box_widget, &history_rows, sender.input_sender());
 
+        let header_count_text =
+            format!("{} skills · {} projects", all_skills.len(), projects.len());
         let model = QuickCopy {
             source: init.source,
             commands_source: init.commands,
@@ -1043,6 +1130,7 @@ impl SimpleComponent for QuickCopy {
             deploy_symlink: false,
             command_skills_list: command_skills_box_widget.clone(),
             commands_dropdown: commands_dropdown_widget.clone(),
+            header_count_text,
             command_entry: command_entry_widget.clone(),
             history_list: history_box_widget.clone(),
             history_rows,
@@ -1057,6 +1145,8 @@ impl SimpleComponent for QuickCopy {
         let command_entry = &command_entry_widget;
         let create_command_box = &create_command_box_widget;
         let command_skills_box = &command_skills_box_widget;
+        let add_selected_button = &add_selected_button_widget;
+        let deploy_heading = &deploy_heading_widget;
         let deploy_skill_dropdown = &deploy_skill_dropdown_widget;
         let deploy_project_dropdown = &deploy_project_dropdown_widget;
         let deploy_pills_box = &deploy_pills_box_widget;
@@ -1078,7 +1168,7 @@ impl SimpleComponent for QuickCopy {
                 self.selected_skill_idx = 0;
                 self.status.clear();
                 self.clear_sync_summaries(sender.input_sender());
-                fill_skills_list(&self.skills_list, &self.skills, sender.input_sender());
+                fill_skills_list(&self.skills_list, &self.skills, 0, sender.input_sender());
             }
             QuickCopyMsg::ClientSelected(client) => {
                 self.client = client;
@@ -1094,6 +1184,7 @@ impl SimpleComponent for QuickCopy {
             QuickCopyMsg::CopySkill(skill_id) => {
                 if let Some(position) = self.skills.iter().position(|s| s.id == skill_id) {
                     self.selected_skill_idx = position;
+                    highlight_selected_skill(&self.skills_list, position);
                 }
                 if let Some(skill) = self.skills.iter().find(|s| s.id == skill_id) {
                     let reference = reference_for(skill, self.client);
@@ -1108,6 +1199,7 @@ impl SimpleComponent for QuickCopy {
             }
             QuickCopyMsg::SkillActivated(index) => {
                 self.selected_skill_idx = index as usize;
+                highlight_selected_skill(&self.skills_list, index as usize);
             }
             QuickCopyMsg::CommandChanged(index) => {
                 self.selected_command = index as usize;

@@ -25,7 +25,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gtk4::prelude::*;
-use relm4::adw::prelude::*;
 use relm4::prelude::*;
 use sm_domain::ClipboardPort;
 
@@ -33,6 +32,7 @@ use crate::library_model::CollectionRow;
 use crate::settings_model::{
     ProjectRow, SNAP_COMMAND, SettingsSource, diagnostics_text, hotkey_guidance,
 };
+use crate::ui_kit::avatar_tile;
 
 /// Transient feedback forwarded to the shell's toast overlay.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -353,11 +353,11 @@ fn collection_row_widget(
     member_count: usize,
     sender: &relm4::Sender<SettingsMsg>,
 ) -> gtk4::ListBoxRow {
-    let content = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let content = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
     content.set_margin_start(12);
     content.set_margin_end(12);
-    content.set_margin_top(6);
-    content.set_margin_bottom(6);
+    content.set_margin_top(8);
+    content.set_margin_bottom(8);
 
     let text_box = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
     text_box.set_hexpand(true);
@@ -368,7 +368,12 @@ fn collection_row_widget(
     name_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
     name_label.add_css_class("sm-skill-name");
     let count_label = gtk4::Label::new(None);
-    count_label.set_text(&format!("{member_count} projects"));
+    let member_word = if member_count == 1 {
+        "project"
+    } else {
+        "projects"
+    };
+    count_label.set_text(&format!("{member_count} {member_word}"));
     count_label.set_xalign(0.0);
     count_label.add_css_class("caption");
     count_label.add_css_class("sm-page-subtitle");
@@ -378,6 +383,7 @@ fn collection_row_widget(
 
     let delete_button = gtk4::Button::new();
     delete_button.set_label("Delete");
+    delete_button.add_css_class("sm-link-destructive");
     delete_button.set_valign(gtk4::Align::Center);
     let accessible = format!("Delete collection {}", collection.name);
     delete_button.set_tooltip_text(Some(&accessible));
@@ -392,6 +398,7 @@ fn collection_row_widget(
     let row = gtk4::ListBoxRow::new();
     row.set_child(Some(&content));
     row.set_focusable(true);
+    row.add_css_class("sm-card-row");
     row
 }
 
@@ -414,21 +421,21 @@ fn member_row_widget(
     sender: &relm4::Sender<SettingsMsg>,
 ) -> gtk4::ListBoxRow {
     let content = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-    content.set_margin_start(12);
-    content.set_margin_end(12);
-    content.set_margin_top(6);
-    content.set_margin_bottom(6);
+    content.set_margin_start(4);
+    content.set_margin_end(4);
+    content.set_margin_top(4);
+    content.set_margin_bottom(4);
 
     let name_label = gtk4::Label::new(None);
     name_label.set_text(&project.name);
     name_label.set_xalign(0.0);
     name_label.set_hexpand(true);
     name_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-    name_label.add_css_class("sm-skill-name");
     content.append(&name_label);
 
     let remove_button = gtk4::Button::new();
     remove_button.set_label("Remove");
+    remove_button.add_css_class("sm-link-destructive");
     remove_button.set_valign(gtk4::Align::Center);
     let accessible = format!("Remove project {}", project.name);
     remove_button.set_tooltip_text(Some(&accessible));
@@ -469,11 +476,14 @@ fn project_row_widget(
     project: &ProjectRow,
     sender: &relm4::Sender<SettingsMsg>,
 ) -> gtk4::ListBoxRow {
-    let content = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let content = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
     content.set_margin_start(12);
     content.set_margin_end(12);
-    content.set_margin_top(6);
-    content.set_margin_bottom(6);
+    content.set_margin_top(8);
+    content.set_margin_bottom(8);
+
+    let avatar = avatar_tile(&project.name, 32);
+    content.append(&avatar);
 
     let text_box = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
     text_box.set_hexpand(true);
@@ -497,6 +507,7 @@ fn project_row_widget(
 
     let rescan_button = gtk4::Button::new();
     rescan_button.set_label("Rescan");
+    rescan_button.add_css_class("sm-outline");
     rescan_button.set_valign(gtk4::Align::Center);
     let rescan_accessible = format!("Rescan {}", project.name);
     rescan_button.set_tooltip_text(Some(&rescan_accessible));
@@ -509,6 +520,7 @@ fn project_row_widget(
 
     let remove_button = gtk4::Button::new();
     remove_button.set_label("Remove");
+    remove_button.add_css_class("sm-soft-destructive");
     remove_button.set_valign(gtk4::Align::Center);
     let accessible = format!("Remove project {}", project.name);
     remove_button.set_tooltip_text(Some(&accessible));
@@ -526,6 +538,7 @@ fn project_row_widget(
     let row = gtk4::ListBoxRow::new();
     row.set_child(Some(&content));
     row.set_focusable(true);
+    row.add_css_class("sm-card-row");
     row
 }
 
@@ -545,8 +558,8 @@ fn source_row_widget(path: &str, sender: &relm4::Sender<SettingsMsg>) -> gtk4::L
     let content = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     content.set_margin_start(12);
     content.set_margin_end(12);
-    content.set_margin_top(6);
-    content.set_margin_bottom(6);
+    content.set_margin_top(8);
+    content.set_margin_bottom(8);
 
     let path_label = gtk4::Label::new(Some(path));
     path_label.set_xalign(0.0);
@@ -557,6 +570,7 @@ fn source_row_widget(path: &str, sender: &relm4::Sender<SettingsMsg>) -> gtk4::L
 
     let rescan_button = gtk4::Button::new();
     rescan_button.set_label("Rescan");
+    rescan_button.add_css_class("sm-outline");
     rescan_button.set_valign(gtk4::Align::Center);
     let rescan_accessible = format!("Rescan source {path}");
     rescan_button.set_tooltip_text(Some(&rescan_accessible));
@@ -570,6 +584,7 @@ fn source_row_widget(path: &str, sender: &relm4::Sender<SettingsMsg>) -> gtk4::L
 
     let remove_button = gtk4::Button::new();
     remove_button.set_label("Remove");
+    remove_button.add_css_class("sm-soft-destructive");
     remove_button.set_valign(gtk4::Align::Center);
     let remove_accessible = format!("Remove source {path}");
     remove_button.set_tooltip_text(Some(&remove_accessible));
@@ -584,6 +599,7 @@ fn source_row_widget(path: &str, sender: &relm4::Sender<SettingsMsg>) -> gtk4::L
     let row = gtk4::ListBoxRow::new();
     row.set_child(Some(&content));
     row.set_focusable(true);
+    row.add_css_class("sm-card-row");
     row
 }
 
@@ -610,8 +626,8 @@ fn fill_sources(list: &gtk4::ListBox, sources: &[String], sender: &relm4::Sender
 /// label (strikethrough class when done).
 fn task_row_widget(task: &TaskRow, sender: &relm4::Sender<SettingsMsg>) -> gtk4::ListBoxRow {
     let content = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-    content.set_margin_start(12);
-    content.set_margin_end(12);
+    content.set_margin_start(4);
+    content.set_margin_end(4);
     content.set_margin_top(6);
     content.set_margin_bottom(6);
 
@@ -699,6 +715,7 @@ fn shortcut_row_widget(
 
     let rebind_button = gtk4::Button::new();
     rebind_button.set_label(if armed { "Press keys…" } else { "Rebind" });
+    rebind_button.add_css_class("sm-outline");
     rebind_button.set_valign(gtk4::Align::Center);
     if armed {
         rebind_button.add_css_class("suggested-action");
@@ -715,6 +732,7 @@ fn shortcut_row_widget(
 
     let reset_button = gtk4::Button::new();
     reset_button.set_label("Reset");
+    reset_button.add_css_class("sm-outline");
     reset_button.set_valign(gtk4::Align::Center);
     let reset_accessible = format!("Reset {label} shortcut to default");
     reset_button.set_tooltip_text(Some(&reset_accessible));
@@ -760,7 +778,9 @@ impl SimpleComponent for Settings {
         gtk::Box {
             set_orientation: gtk::Orientation::Vertical,
             set_spacing: 12,
-            set_margin_all: 24,
+            set_margin_start: 24,
+            set_margin_end: 24,
+            set_margin_top: 24,
             set_focusable: true,
 
             gtk::Label {
@@ -775,226 +795,325 @@ impl SimpleComponent for Settings {
 
                 gtk::Box {
                     set_orientation: gtk::Orientation::Vertical,
-                    set_spacing: 24,
+                    set_spacing: 16,
+                    set_margin_bottom: 24,
 
-                    // --- Projects ---
-                    adw::PreferencesGroup {
-                        set_title: "Projects",
-                        add = &gtk::Box {
+                    // --- Top row: Projects / Skill sources | Collections / Appearance ---
+                    gtk::Box {
+                        set_orientation: gtk::Orientation::Horizontal,
+                        set_spacing: 16,
+                        set_homogeneous: true,
+
+                        // Left column.
+                        gtk::Box {
                             set_orientation: gtk::Orientation::Vertical,
-                            set_spacing: 8,
+                            set_spacing: 16,
+                            set_hexpand: true,
 
+                            // --- Projects card ---
                             gtk::Box {
+                                add_css_class: "sm-card",
                                 set_orientation: gtk::Orientation::Vertical,
-                                set_spacing: 4,
-                                #[local_ref]
-                                projects_box -> gtk::ListBox {}
-                            },
-                            gtk::Button {
-                                set_label: "Add Project…",
-                                set_halign: gtk::Align::Start,
-                                set_tooltip_text: Some("Choose a project folder to add"),
-                                connect_clicked[sender] => move |_| {
-                                    sender.input(SettingsMsg::OpenFolderPicker);
-                                },
-                            },
-                        },
-                    },
+                                set_spacing: 10,
+                                set_valign: gtk::Align::Start,
 
-                    // --- Skill sources ---
-                    adw::PreferencesGroup {
-                        set_title: "Skill sources",
-                        add = &gtk::Box {
-                            set_orientation: gtk::Orientation::Vertical,
-                            set_spacing: 8,
-
-                            gtk::Label {
-                                set_label: "Folders scanned for skills without a project. Their skills appear in the Library with no project attached.",
-                                set_xalign: 0.0,
-                                set_wrap: true,
-                                add_css_class: "caption",
-                                add_css_class: "sm-page-subtitle",
-                            },
-                            gtk::Box {
-                                set_orientation: gtk::Orientation::Vertical,
-                                set_spacing: 4,
-                                #[local_ref]
-                                sources_box -> gtk::ListBox {}
-                            },
-                            gtk::Button {
-                                set_label: "Add source…",
-                                set_halign: gtk::Align::Start,
-                                set_tooltip_text: Some("Choose a folder to scan for skills"),
-                                connect_clicked[sender] => move |_| {
-                                    sender.input(SettingsMsg::OpenSourcePicker);
-                                },
-                            },
-                        },
-                    },
-
-                    // --- Collections ---
-                    adw::PreferencesGroup {
-                        set_title: "Collections",
-                        add = &gtk::Box {
-                            set_orientation: gtk::Orientation::Vertical,
-                            set_spacing: 8,
-
-                            gtk::Box {
-                                set_orientation: gtk::Orientation::Vertical,
-                                set_spacing: 4,
-                                #[local_ref]
-                                collections_box -> gtk::ListBox {}
-                            },
-                            gtk::Box {
-                                set_orientation: gtk::Orientation::Horizontal,
-                                set_spacing: 8,
-
-                                #[local_ref]
-                                collection_entry -> gtk::Entry {},
-                                #[local_ref]
-                                create_collection_box -> gtk::Box {},
-                            },
-                            gtk::Box {
-                                set_orientation: gtk::Orientation::Horizontal,
-                                set_spacing: 8,
-
-                                #[local_ref]
-                                collections_dropdown -> gtk::DropDown {},
-                                #[local_ref]
-                                assign_project_dropdown -> gtk::DropDown {},
-                                gtk::Button {
-                                    set_label: "Add project",
-                                    set_tooltip_text: Some("Add the chosen project to the chosen collection"),
-                                    connect_clicked[sender] => move |_| {
-                                        sender.input(SettingsMsg::AssignSelectedClicked);
-                                    },
-                                },
-                            },
-                            gtk::Box {
-                                set_orientation: gtk::Orientation::Vertical,
-                                set_spacing: 4,
-                                #[local_ref]
-                                collection_members_box -> gtk::ListBox {}
-                            },
-                        },
-                    },
-
-                    // --- Appearance ---
-                    adw::PreferencesGroup {
-                        set_title: "Appearance",
-                        add = &gtk::Box {
-                            set_orientation: gtk::Orientation::Vertical,
-                            set_spacing: 8,
-
-                            #[local_ref]
-                            appearance_dropdown -> gtk::DropDown {},
-                            gtk::Label {
-                                set_label: "System follows your GNOME light/dark appearance. Shortcut: Ctrl+T cycles.",
-                                set_xalign: 0.0,
-                                set_wrap: true,
-                                add_css_class: "caption",
-                                add_css_class: "sm-page-subtitle",
-                            },
-                            #[local_ref]
-                            accent_dropdown -> gtk::DropDown {},
-                            gtk::Box {
-                                set_orientation: gtk::Orientation::Horizontal,
-                                set_spacing: 8,
-
-                                #[local_ref]
-                                font_entry -> gtk::Entry {},
-                                gtk::Button {
-                                    set_label: "Apply font",
-                                    set_tooltip_text: Some("Apply the font family from the entry"),
-                                    connect_clicked[sender] => move |_| {
-                                        sender.input(SettingsMsg::FontApplyClicked);
-                                    },
-                                },
-                                gtk::Button {
-                                    set_label: "Reset font",
-                                    set_tooltip_text: Some("Restore the system default font"),
-                                    connect_clicked[sender] => move |_| {
-                                        sender.input(SettingsMsg::FontResetClicked);
-                                    },
-                                },
-                            },
-                            gtk::ToggleButton {
-                                set_label: "Compact rows",
-                                set_halign: gtk::Align::Start,
-                                set_tooltip_text: Some("Use tighter Library rows"),
-                                #[watch]
-                                set_active: model.compact_rows,
-                                connect_toggled[sender] => move |btn| {
-                                    sender.input(SettingsMsg::CompactRowsToggled(btn.is_active()));
-                                },
-                            },
-                        },
-                    },
-
-                    // --- Keyboard Shortcuts ---
-                    adw::PreferencesGroup {
-                        set_title: "Keyboard Shortcuts",
-                        add = &gtk::Box {
-                            set_orientation: gtk::Orientation::Vertical,
-                            set_spacing: 8,
-
-                            gtk::Label {
-                                set_label: &model.hotkey_text,
-                                set_xalign: 0.0,
-                                set_wrap: true,
-                                set_justify: gtk::Justification::Left,
-                            },
-                            gtk::Button {
-                                set_label: "Copy command",
-                                set_halign: gtk::Align::Start,
-                                set_tooltip_text: Some("Copy the GNOME custom-shortcut command"),
-                                connect_clicked[sender] => move |_| {
-                                    sender.input(SettingsMsg::CopySnapCommand);
-                                },
-                            },
-                            gtk::Box {
-                                set_orientation: gtk::Orientation::Vertical,
-                                set_spacing: 4,
-                                #[local_ref]
-                                shortcuts_box -> gtk::ListBox {}
-                            },
-                            gtk::Box {
-                                set_orientation: gtk::Orientation::Horizontal,
-                                set_spacing: 8,
-
-                                gtk::Button {
-                                    set_label: "Reset all shortcuts",
-                                    set_tooltip_text: Some("Restore every shortcut to its default binding"),
-                                    connect_clicked[sender] => move |_| {
-                                        sender.input(SettingsMsg::ShortcutResetAllClicked);
-                                    },
+                                gtk::Label {
+                                    set_label: "Projects",
+                                    set_xalign: 0.0,
+                                    add_css_class: "sm-card-title",
                                 },
                                 gtk::Label {
-                                    set_label: "Rebound keys take effect after restarting SkillManager.",
+                                    set_label: "Folders indexed automatically. Their skills appear in the Library under the project name.",
                                     set_xalign: 0.0,
                                     set_wrap: true,
                                     add_css_class: "caption",
                                     add_css_class: "sm-page-subtitle",
                                 },
+                                #[local_ref]
+                                projects_box -> gtk::ListBox {},
+                                gtk::Box {
+                                    set_orientation: gtk::Orientation::Horizontal,
+                                    set_spacing: 10,
+
+                                    #[local_ref]
+                                    add_project_button -> gtk::Button {},
+                                    gtk::Label {
+                                        set_label: "Folders are indexed automatically.",
+                                        set_valign: gtk::Align::Center,
+                                        set_xalign: 0.0,
+                                        set_wrap: true,
+                                        add_css_class: "caption",
+                                        add_css_class: "sm-page-subtitle",
+                                    },
+                                },
+                            },
+
+                            // --- Skill sources card ---
+                            gtk::Box {
+                                add_css_class: "sm-card",
+                                set_orientation: gtk::Orientation::Vertical,
+                                set_spacing: 10,
+                                set_valign: gtk::Align::Start,
+
+                                gtk::Label {
+                                    set_label: "Skill sources",
+                                    set_xalign: 0.0,
+                                    add_css_class: "sm-card-title",
+                                },
+                                gtk::Label {
+                                    set_label: "Folders scanned for skills without a project. Their skills appear in the Library with no project attached.",
+                                    set_xalign: 0.0,
+                                    set_wrap: true,
+                                    add_css_class: "caption",
+                                    add_css_class: "sm-page-subtitle",
+                                },
+                                #[local_ref]
+                                sources_box -> gtk::ListBox {},
+                                #[local_ref]
+                                add_source_button -> gtk::Button {},
+                            },
+                        },
+
+                        // Right column.
+                        gtk::Box {
+                            set_orientation: gtk::Orientation::Vertical,
+                            set_spacing: 16,
+                            set_hexpand: true,
+
+                            // --- Collections card ---
+                            gtk::Box {
+                                add_css_class: "sm-card",
+                                set_orientation: gtk::Orientation::Vertical,
+                                set_spacing: 10,
+                                set_valign: gtk::Align::Start,
+
+                                gtk::Label {
+                                    set_label: "Collections",
+                                    set_xalign: 0.0,
+                                    add_css_class: "sm-card-title",
+                                },
+                                #[local_ref]
+                                collections_box -> gtk::ListBox {},
+                                gtk::Box {
+                                    set_orientation: gtk::Orientation::Horizontal,
+                                    set_spacing: 8,
+
+                                    #[local_ref]
+                                    collection_entry -> gtk::Entry {},
+                                    #[local_ref]
+                                    create_collection_box -> gtk::Box {},
+                                },
+                                gtk::Box {
+                                    set_orientation: gtk::Orientation::Horizontal,
+                                    set_spacing: 8,
+
+                                    #[local_ref]
+                                    collections_dropdown -> gtk::DropDown {},
+                                    #[local_ref]
+                                    assign_project_dropdown -> gtk::DropDown {},
+                                    gtk::Button {
+                                        set_label: "Add project",
+                                        add_css_class: "sm-outline",
+                                        set_tooltip_text: Some("Add the chosen project to the chosen collection"),
+                                        connect_clicked[sender] => move |_| {
+                                            sender.input(SettingsMsg::AssignSelectedClicked);
+                                        },
+                                    },
+                                },
+                                gtk::Label {
+                                    set_label: "Members",
+                                    set_xalign: 0.0,
+                                    add_css_class: "caption",
+                                    add_css_class: "sm-metadata-label",
+                                },
+                                #[local_ref]
+                                collection_members_box -> gtk::ListBox {},
+                            },
+
+                            // --- Appearance card ---
+                            gtk::Box {
+                                add_css_class: "sm-card",
+                                set_orientation: gtk::Orientation::Vertical,
+                                set_spacing: 10,
+                                set_valign: gtk::Align::Start,
+
+                                gtk::Label {
+                                    set_label: "Appearance",
+                                    set_xalign: 0.0,
+                                    add_css_class: "sm-card-title",
+                                },
+                                gtk::Box {
+                                    set_orientation: gtk::Orientation::Horizontal,
+                                    set_spacing: 10,
+
+                                    gtk::Label {
+                                        set_label: "Appearance",
+                                        set_size_request: (110, -1),
+                                        set_xalign: 0.0,
+                                        add_css_class: "sm-metadata-label",
+                                    },
+                                    #[local_ref]
+                                    appearance_dropdown -> gtk::DropDown {},
+                                },
+                                gtk::Label {
+                                    set_label: "System follows your GNOME light/dark appearance. Shortcut: Ctrl+T cycles.",
+                                    set_xalign: 0.0,
+                                    set_wrap: true,
+                                    add_css_class: "caption",
+                                    add_css_class: "sm-page-subtitle",
+                                },
+                                gtk::Box {
+                                    set_orientation: gtk::Orientation::Horizontal,
+                                    set_spacing: 10,
+
+                                    gtk::Label {
+                                        set_label: "Accent colour",
+                                        set_size_request: (110, -1),
+                                        set_xalign: 0.0,
+                                        add_css_class: "sm-metadata-label",
+                                    },
+                                    #[local_ref]
+                                    accent_dropdown -> gtk::DropDown {},
+                                },
+                                gtk::Box {
+                                    set_orientation: gtk::Orientation::Horizontal,
+                                    set_spacing: 10,
+
+                                    gtk::Label {
+                                        set_label: "Font",
+                                        set_size_request: (110, -1),
+                                        set_xalign: 0.0,
+                                        add_css_class: "sm-metadata-label",
+                                    },
+                                    #[local_ref]
+                                    font_entry -> gtk::Entry {},
+                                    gtk::Button {
+                                        set_label: "Apply font",
+                                        add_css_class: "sm-outline",
+                                        set_tooltip_text: Some("Apply the font family from the entry"),
+                                        connect_clicked[sender] => move |_| {
+                                            sender.input(SettingsMsg::FontApplyClicked);
+                                        },
+                                    },
+                                    gtk::Button {
+                                        set_label: "Reset font",
+                                        add_css_class: "sm-link-destructive",
+                                        set_tooltip_text: Some("Restore the system default font"),
+                                        connect_clicked[sender] => move |_| {
+                                            sender.input(SettingsMsg::FontResetClicked);
+                                        },
+                                    },
+                                },
+                                gtk::Box {
+                                    set_orientation: gtk::Orientation::Horizontal,
+                                    set_spacing: 10,
+
+                                    gtk::Label {
+                                        set_label: "Compact rows",
+                                        set_valign: gtk::Align::Center,
+                                        set_hexpand: true,
+                                        set_xalign: 0.0,
+                                    },
+                                    gtk::Label {
+                                        set_label: "Use tighter Library rows",
+                                        set_valign: gtk::Align::Center,
+                                        add_css_class: "caption",
+                                        add_css_class: "sm-page-subtitle",
+                                    },
+                                    gtk::Switch {
+                                        set_valign: gtk::Align::Center,
+                                        set_tooltip_text: Some("Use tighter Library rows"),
+                                        set_active: model.compact_rows,
+                                        connect_active_notify[sender] => move |switch| {
+                                            sender.input(SettingsMsg::CompactRowsToggled(switch.is_active()));
+                                        },
+                                        #[watch]
+                                        set_active: model.compact_rows,
+                                    },
+                                },
                             },
                         },
                     },
 
-                    // --- Project Tasks ---
-                    adw::PreferencesGroup {
-                        set_title: "Project Tasks",
-                        add = &gtk::Box {
-                            set_orientation: gtk::Orientation::Vertical,
+                    // --- Keyboard Shortcuts card (full width) ---
+                    gtk::Box {
+                        add_css_class: "sm-card",
+                        set_orientation: gtk::Orientation::Vertical,
+                        set_spacing: 10,
+
+                        gtk::Box {
+                            set_orientation: gtk::Orientation::Horizontal,
                             set_spacing: 8,
 
+                            gtk::Label {
+                                set_label: "Keyboard Shortcuts",
+                                set_xalign: 0.0,
+                                set_hexpand: true,
+                                add_css_class: "sm-card-title",
+                            },
+                            gtk::Button {
+                                set_label: "Copy command",
+                                add_css_class: "sm-link-button",
+                                set_tooltip_text: Some("Copy the GNOME custom-shortcut command"),
+                                connect_clicked[sender] => move |_| {
+                                    sender.input(SettingsMsg::CopySnapCommand);
+                                },
+                            },
+                        },
+                        gtk::Label {
+                            set_label: &model.hotkey_text,
+                            set_xalign: 0.0,
+                            set_wrap: true,
+                            set_justify: gtk::Justification::Left,
+                            add_css_class: "caption",
+                            add_css_class: "sm-page-subtitle",
+                        },
+                        #[local_ref]
+                        shortcuts_box -> gtk::ListBox {},
+                        gtk::Box {
+                            set_orientation: gtk::Orientation::Horizontal,
+                            set_spacing: 8,
+
+                            gtk::Button {
+                                set_label: "Reset all shortcuts",
+                                add_css_class: "sm-link-destructive",
+                                set_tooltip_text: Some("Restore every shortcut to its default binding"),
+                                connect_clicked[sender] => move |_| {
+                                    sender.input(SettingsMsg::ShortcutResetAllClicked);
+                                },
+                            },
+                            gtk::Label {
+                                set_label: "Rebound keys take effect after restarting SkillManager.",
+                                set_xalign: 0.0,
+                                set_wrap: true,
+                                add_css_class: "caption",
+                                add_css_class: "sm-page-subtitle",
+                            },
+                        },
+                    },
+
+                    // --- Bottom row: Project Tasks | Diagnostics ---
+                    gtk::Box {
+                        set_orientation: gtk::Orientation::Horizontal,
+                        set_spacing: 16,
+                        set_homogeneous: true,
+
+                        // --- Project Tasks card ---
+                        gtk::Box {
+                            add_css_class: "sm-card",
+                            set_orientation: gtk::Orientation::Vertical,
+                            set_spacing: 10,
+                            set_valign: gtk::Align::Start,
+
+                            gtk::Label {
+                                set_label: "Project Tasks",
+                                set_xalign: 0.0,
+                                add_css_class: "sm-card-title",
+                            },
                             #[local_ref]
                             tasks_dropdown -> gtk::DropDown {},
-                            gtk::Box {
-                                set_orientation: gtk::Orientation::Vertical,
-                                set_spacing: 4,
-                                #[local_ref]
-                                tasks_box -> gtk::ListBox {}
-                            },
+                            #[local_ref]
+                            tasks_box -> gtk::ListBox {},
                             gtk::Box {
                                 set_orientation: gtk::Orientation::Horizontal,
                                 set_spacing: 8,
@@ -1005,123 +1124,137 @@ impl SimpleComponent for Settings {
                                 add_task_box -> gtk::Box {},
                             },
                         },
-                    },
 
-                    // --- Diagnostics ---
-                    adw::PreferencesGroup {
-                        set_title: "Diagnostics",
-                        add = &gtk::Box {
+                        // --- Diagnostics card ---
+                        gtk::Box {
+                            add_css_class: "sm-card",
                             set_orientation: gtk::Orientation::Vertical,
-                            set_spacing: 2,
+                            set_spacing: 10,
+                            set_valign: gtk::Align::Start,
 
+                            gtk::Label {
+                                set_label: "Diagnostics",
+                                set_xalign: 0.0,
+                                add_css_class: "sm-card-title",
+                            },
+                            gtk::Box {
+                                set_orientation: gtk::Orientation::Vertical,
+                                set_spacing: 4,
+
+                                gtk::Box {
+                                    set_orientation: gtk::Orientation::Horizontal,
+                                    set_spacing: 8,
+                                    gtk::Label {
+                                        set_label: "Schema version",
+                                        set_size_request: (150, -1),
+                                        add_css_class: "sm-metadata-label",
+                                    },
+                                    gtk::Label {
+                                        set_label: &model.diag_schema,
+                                        set_xalign: 0.0,
+                                    },
+                                },
+                                gtk::Box {
+                                    set_orientation: gtk::Orientation::Horizontal,
+                                    set_spacing: 8,
+                                    gtk::Label {
+                                        set_label: "Projects",
+                                        set_size_request: (150, -1),
+                                        add_css_class: "sm-metadata-label",
+                                    },
+                                    gtk::Label {
+                                        set_label: &model.diag_projects,
+                                        set_xalign: 0.0,
+                                    },
+                                },
+                                gtk::Box {
+                                    set_orientation: gtk::Orientation::Horizontal,
+                                    set_spacing: 8,
+                                    gtk::Label {
+                                        set_label: "Skills",
+                                        set_size_request: (150, -1),
+                                        add_css_class: "sm-metadata-label",
+                                    },
+                                    gtk::Label {
+                                        set_label: &model.diag_skills,
+                                        set_xalign: 0.0,
+                                    },
+                                },
+                                gtk::Box {
+                                    set_orientation: gtk::Orientation::Horizontal,
+                                    set_spacing: 8,
+                                    gtk::Label {
+                                        set_label: "Packages",
+                                        set_size_request: (150, -1),
+                                        add_css_class: "sm-metadata-label",
+                                    },
+                                    gtk::Label {
+                                        set_label: &model.diag_packages,
+                                        set_xalign: 0.0,
+                                    },
+                                },
+                                gtk::Box {
+                                    set_orientation: gtk::Orientation::Horizontal,
+                                    set_spacing: 8,
+                                    gtk::Label {
+                                        set_label: "Tasks",
+                                        set_size_request: (150, -1),
+                                        add_css_class: "sm-metadata-label",
+                                    },
+                                    gtk::Label {
+                                        set_label: &model.diag_tasks,
+                                        set_xalign: 0.0,
+                                    },
+                                },
+                                gtk::Box {
+                                    set_orientation: gtk::Orientation::Horizontal,
+                                    set_spacing: 8,
+                                    gtk::Label {
+                                        set_label: "Shortcuts portal",
+                                        set_size_request: (150, -1),
+                                        add_css_class: "sm-metadata-label",
+                                    },
+                                    gtk::Label {
+                                        set_label: &model.diag_portal,
+                                        set_xalign: 0.0,
+                                    },
+                                },
+                                gtk::Box {
+                                    set_orientation: gtk::Orientation::Horizontal,
+                                    set_spacing: 8,
+                                    gtk::Label {
+                                        set_label: "Database",
+                                        set_size_request: (150, -1),
+                                        add_css_class: "sm-metadata-label",
+                                    },
+                                    gtk::Label {
+                                        #[watch]
+                                        set_label: &model.diag_db,
+                                        set_xalign: 0.0,
+                                        set_selectable: true,
+                                        set_ellipsize: gtk::pango::EllipsizeMode::End,
+                                    },
+                                },
+                            },
                             gtk::Box {
                                 set_orientation: gtk::Orientation::Horizontal,
                                 set_spacing: 8,
-                                gtk::Label {
-                                    set_label: "Schema version",
-                                    set_size_request: (130, -1),
-                                    add_css_class: "sm-metadata-label",
+
+                                gtk::Button {
+                                    set_label: "Copy diagnostics",
+                                    add_css_class: "sm-outline",
+                                    set_tooltip_text: Some("Copy a plain-text diagnostics summary"),
+                                    connect_clicked[sender] => move |_| {
+                                        sender.input(SettingsMsg::CopyDiagnostics);
+                                    },
                                 },
-                                gtk::Label {
-                                    set_label: &model.diag_schema,
-                                    set_xalign: 0.0,
-                                },
-                            },
-                            gtk::Box {
-                                set_orientation: gtk::Orientation::Horizontal,
-                                set_spacing: 8,
-                                gtk::Label {
-                                    set_label: "Projects",
-                                    set_size_request: (130, -1),
-                                    add_css_class: "sm-metadata-label",
-                                },
-                                gtk::Label {
-                                    set_label: &model.diag_projects,
-                                    set_xalign: 0.0,
-                                },
-                            },
-                            gtk::Box {
-                                set_orientation: gtk::Orientation::Horizontal,
-                                set_spacing: 8,
-                                gtk::Label {
-                                    set_label: "Skills",
-                                    set_size_request: (130, -1),
-                                    add_css_class: "sm-metadata-label",
-                                },
-                                gtk::Label {
-                                    set_label: &model.diag_skills,
-                                    set_xalign: 0.0,
-                                },
-                            },
-                            gtk::Box {
-                                set_orientation: gtk::Orientation::Horizontal,
-                                set_spacing: 8,
-                                gtk::Label {
-                                    set_label: "Packages",
-                                    set_size_request: (130, -1),
-                                    add_css_class: "sm-metadata-label",
-                                },
-                                gtk::Label {
-                                    set_label: &model.diag_packages,
-                                    set_xalign: 0.0,
-                                },
-                            },
-                            gtk::Box {
-                                set_orientation: gtk::Orientation::Horizontal,
-                                set_spacing: 8,
-                                gtk::Label {
-                                    set_label: "Tasks",
-                                    set_size_request: (130, -1),
-                                    add_css_class: "sm-metadata-label",
-                                },
-                                gtk::Label {
-                                    set_label: &model.diag_tasks,
-                                    set_xalign: 0.0,
-                                },
-                            },
-                            gtk::Box {
-                                set_orientation: gtk::Orientation::Horizontal,
-                                set_spacing: 8,
-                                gtk::Label {
-                                    set_label: "Shortcuts portal",
-                                    set_size_request: (130, -1),
-                                    add_css_class: "sm-metadata-label",
-                                },
-                                gtk::Label {
-                                    set_label: &model.diag_portal,
-                                    set_xalign: 0.0,
-                                },
-                            },
-                            gtk::Box {
-                                set_orientation: gtk::Orientation::Horizontal,
-                                set_spacing: 8,
-                                gtk::Label {
-                                    set_label: "Database",
-                                    set_size_request: (130, -1),
-                                    add_css_class: "sm-metadata-label",
-                                },
-                                gtk::Label {
-                                    #[watch]
-                                    set_label: &model.diag_db,
-                                    set_xalign: 0.0,
-                                    set_selectable: true,
-                                    set_ellipsize: gtk::pango::EllipsizeMode::End,
-                                },
-                            },
-                            gtk::Button {
-                                set_label: "Copy diagnostics",
-                                set_halign: gtk::Align::Start,
-                                set_tooltip_text: Some("Copy a plain-text diagnostics summary"),
-                                connect_clicked[sender] => move |_| {
-                                    sender.input(SettingsMsg::CopyDiagnostics);
-                                },
-                            },
-                            gtk::Button {
-                                set_label: "Export report…",
-                                set_halign: gtk::Align::Start,
-                                set_tooltip_text: Some("Save a diagnostics report bundle (includes the recent log)"),
-                                connect_clicked[sender] => move |_| {
-                                    sender.input(SettingsMsg::ExportReportClicked);
+                                gtk::Button {
+                                    set_label: "Export report…",
+                                    add_css_class: "sm-outline",
+                                    set_tooltip_text: Some("Save a diagnostics report bundle (includes the recent log)"),
+                                    connect_clicked[sender] => move |_| {
+                                        sender.input(SettingsMsg::ExportReportClicked);
+                                    },
                                 },
                             },
                         },
@@ -1164,11 +1297,13 @@ impl SimpleComponent for Settings {
         // Projects list (imperative rows; see `project_row_widget`).
         let projects_box_widget = gtk4::ListBox::new();
         projects_box_widget.set_selection_mode(gtk4::SelectionMode::None);
+        projects_box_widget.add_css_class("sm-card-list");
         fill_projects(&projects_box_widget, &projects, sender.input_sender());
 
         // Skill-sources list (imperative rows; see `fill_sources`).
         let sources_box_widget = gtk4::ListBox::new();
         sources_box_widget.set_selection_mode(gtk4::SelectionMode::None);
+        sources_box_widget.add_css_class("sm-card-list");
         fill_sources(
             &sources_box_widget,
             &init.source.sources(),
@@ -1178,6 +1313,7 @@ impl SimpleComponent for Settings {
         // Tasks list.
         let tasks_box_widget = gtk4::ListBox::new();
         tasks_box_widget.set_selection_mode(gtk4::SelectionMode::None);
+        tasks_box_widget.add_css_class("sm-card-list");
         fill_tasks(&tasks_box_widget, &tasks_rows, sender.input_sender());
 
         // Tasks-project dropdown.
@@ -1205,6 +1341,7 @@ impl SimpleComponent for Settings {
         let add_task_box_widget = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
         let add_button = gtk4::Button::new();
         add_button.set_label("Add Task");
+        add_button.add_css_class("sm-outline");
         add_button.set_tooltip_text(Some("Add the titled task to the selected project"));
         let entry_for_button = task_entry_widget.clone();
         let add_sender = sender.input_sender().clone();
@@ -1218,6 +1355,7 @@ impl SimpleComponent for Settings {
         let assign_projects = init.source.projects();
         let collections_list_widget = gtk4::ListBox::new();
         collections_list_widget.set_selection_mode(gtk4::SelectionMode::None);
+        collections_list_widget.add_css_class("sm-card-list");
         fill_collections(
             &collections_list_widget,
             &collections,
@@ -1267,6 +1405,7 @@ impl SimpleComponent for Settings {
         {
             let create_button = gtk4::Button::new();
             create_button.set_label("Create collection");
+            create_button.add_css_class("suggested-action");
             create_button.set_tooltip_text(Some("Create a collection with this name"));
             let entry_for_button = collection_entry_widget.clone();
             let create_sender = sender.input_sender().clone();
@@ -1280,6 +1419,7 @@ impl SimpleComponent for Settings {
 
         let members_list_widget = gtk4::ListBox::new();
         members_list_widget.set_selection_mode(gtk4::SelectionMode::None);
+        members_list_widget.add_css_class("sm-card-list");
         {
             let members = match collections.first() {
                 Some(collection) => init.source.collection_projects(&collection.id),
@@ -1348,6 +1488,7 @@ impl SimpleComponent for Settings {
         let capture_armed: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
         let shortcuts_box_widget = gtk4::ListBox::new();
         shortcuts_box_widget.set_selection_mode(gtk4::SelectionMode::None);
+        shortcuts_box_widget.add_css_class("sm-card-list");
         {
             let mut rows: Vec<(String, String, String)> = crate::settings_model::SHORTCUT_ACTIONS
                 .iter()
@@ -1372,6 +1513,27 @@ impl SimpleComponent for Settings {
         }
 
         let diagnostics_info = init.source.diagnostics();
+
+        let add_project_button_widget =
+            crate::ui_kit::icon_button("Add Project…", "list-add-symbolic", &["sm-outline"]);
+        add_project_button_widget.set_halign(gtk4::Align::Start);
+        add_project_button_widget.set_tooltip_text(Some("Choose a project folder to add"));
+        {
+            let add_sender = sender.input_sender().clone();
+            add_project_button_widget.connect_clicked(move |_| {
+                add_sender.emit(SettingsMsg::OpenFolderPicker);
+            });
+        }
+        let add_source_button_widget =
+            crate::ui_kit::icon_button("Add source…", "list-add-symbolic", &["sm-outline"]);
+        add_source_button_widget.set_halign(gtk4::Align::Start);
+        add_source_button_widget.set_tooltip_text(Some("Choose a folder to scan for skills"));
+        {
+            let add_sender = sender.input_sender().clone();
+            add_source_button_widget.connect_clicked(move |_| {
+                add_sender.emit(SettingsMsg::OpenSourcePicker);
+            });
+        }
 
         let initial_compact_rows = init.source.compact_rows();
 
@@ -1419,7 +1581,9 @@ impl SimpleComponent for Settings {
         };
 
         let projects_box = &projects_box_widget;
+        let add_project_button = &add_project_button_widget;
         let sources_box = &sources_box_widget;
+        let add_source_button = &add_source_button_widget;
         let tasks_box = &tasks_box_widget;
         let tasks_dropdown = &tasks_dropdown_widget;
         let task_entry = &task_entry_widget;

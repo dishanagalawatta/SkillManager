@@ -2,7 +2,7 @@
 
 > Status: **Accepted** | Last reviewed: 2026-12-14
 > Decision record: [ADR-0051](adr/ADR-0051-rust-wayland-rewrite.md) ·
-> Track spec: [`conductor/_archive/2026-12-14/rust-rewrite-wayland/spec.md`](../conductor/tracks/rust-rewrite-wayland/spec.md)
+> Track spec: [`conductor/_archive/2026-12-14/rust-rewrite-wayland/spec.md`](../conductor/_archive/2026-12-14/rust-rewrite-wayland/spec.md)
 
 SkillManager is a Rust 2024 workspace targeting **Ubuntu 24.04+ Wayland only**
 (GNOME/Mutter primary; other compositors via capability detection). The GUI is
@@ -44,6 +44,18 @@ flowchart TB
 Dependency rule: `sm-domain` is pure (no I/O, no async, no GTK). `sm-core`
 depends only on traits. `sm-store` and `sm-platform` implement them.
 `sm-ui`/`sm-mcp` consume services. `sm-app` wires concretes.
+
+## UI design system
+
+The presentation layer uses one semantic stylesheet
+(`crates/sm-ui/src/theme.rs`) built exclusively from adaptive libadwaita named
+colours, plus shared helpers in `crates/sm-ui/src/ui_kit.rs` (avatar tiles,
+icon badges/buttons, section headings, cards). Widgets reference classes such
+as `sm-card`, `sm-pill`, `sm-outline`, `sk-row` and `sm-avatar-*`; no widget
+CSS contains colour literals. See [`../DESIGN.md`](../DESIGN.md) and
+[ADR-0052](adr/ADR-0052-gtk-design-system-and-view-restyle.md). GUI changes are
+verified by building `--features gui` in the 24.04 container and screenshotting
+the real app under Xvfb.
 
 ## Data flow: project indexing
 
