@@ -61,6 +61,18 @@ def solid(node):
 
 DEST = {"navigate", "openOverlay", "swapOverlay", "scrollTo", "changeTo"}
 FULL_PAGE = 500  # anything shorter than this is an overlay frame
+REFERENCE_PAGE_ID = 6109  # "Design reference": sheets, not app screens (excluded from frames)
+# Frames deliberately unreachable in the prototype graph (Round-20):
+# 6103 WatchingUnavailable / 7572 LibraryUpdated — toasts formerly linked
+# from the watch banner (a plain AdwBanner in the app, no click action);
+# 6473 HotkeysUnavailable — toast formerly linked from the plain
+# "Global shortcuts…" guidance label. Kept as format exemplars.
+# 2876 "Library — Detail · No preview" — all-filters-off + no-preview state
+# exemplar; its only inbound links were the Archived/Group toggles in
+# frames 3/7210, redirected to 3929 in Round-20 (F14) so toggling a filter
+# no longer blanks the inspector preview. Reachable in the app by selecting
+# a skill with no previewable content; no single control leads here.
+EXEMPT_UNREACHABLE = {6103, 7572, 6473, 2876}
 
 
 class Doc:
@@ -73,17 +85,35 @@ class Doc:
         for n in self.nodes.values():
             for c in n.get("children") or []:
                 self.parent[int(c)] = n["id"]
+        # Frames live on many pages since the Round-18 reorganization.
+        # doc.frames = app screens/overlays (all pages except the reference
+        # page); doc.all_frames additionally includes reference sheets
+        # (valid interaction destinations, excluded from geometry checks).
+        self.all_frames = [
+            n for n in self.nodes.values()
+            if n["type"] == "frame" and n["id"] in self.parent
+            and self.nodes[self.parent[n["id"]]]["type"] == "page"
+        ]
         self.frames = [
-            self.nodes[int(c)]
-            for c in self.page1.get("children") or []
-            if self.nodes[int(c)]["type"] == "frame"
+            f for f in self.all_frames
+            if self.parent[f["id"]] != REFERENCE_PAGE_ID
         ]
         self.labels = [
-            self.nodes[int(c)]
-            for c in self.page1.get("children") or []
-            if self.nodes[int(c)]["type"] == "text"
+            n for n in self.nodes.values()
+            if n["type"] == "text" and n["id"] in self.parent
+            and self.nodes[self.parent[n["id"]]]["type"] == "page"
+            and (n.get("name") or "").startswith("frame label")
         ]
         self.frame_ids = {f["id"] for f in self.frames}
+        self.all_frame_ids = {f["id"] for f in self.all_frames}
+
+    def page_of(self, nid):
+        cur = nid
+        while cur in self.parent:
+            cur = self.parent[cur]
+            if self.nodes[cur]["type"] == "page":
+                return cur
+        return None
 
     def abs_box(self, n, upto=None):
         """Box in frame coordinates, summing ancestor translations."""
@@ -312,9 +342,9 @@ def check_controls(doc):
         for it in n.get("interactions") or []:
             for a in it.get("actions") or []:
                 t, dest = a.get("type"), a.get("dest")
-                if t in DEST and (dest is None or int(dest) not in doc.frame_ids):
+                if t in DEST and (dest is None or int(dest) not in doc.all_frame_ids):
                     dead.append((n["id"], n.get("name"), t, dest))
-                if t in ("navigate", "openOverlay") and dest is not None and int(dest) in doc.frame_ids:
+                if t in ("navigate", "openOverlay") and dest is not None and int(dest) in doc.all_frame_ids:
                     target = doc.nodes[int(dest)]
                     if (t == "navigate" and target["height"] < FULL_PAGE) or (
                             t == "openOverlay" and target["height"] >= FULL_PAGE):
@@ -339,60 +369,90 @@ def check_controls(doc):
 
 
 def check_canvas(doc):
+    # Canvas coordinates are page-local: overlaps only count within a page.
     bad = []
-    for a, b in itertools.combinations(doc.frames, 2):
-        if overlaps(doc.box(a), doc.box(b), pad=2):
-            bad.append((a["id"], b["id"]))
+    frames_by_page = defaultdict(list)
+    for f in doc.frames:
+        frames_by_page[doc.page_of(f["id"])].append(f)
+    labels_by_page = defaultdict(list)
     for l in doc.labels:
-        for f in doc.frames:
-            if overlaps(doc.box(l), doc.box(f), pad=2):
-                bad.append((l["id"], f["id"]))
-    for a, b in itertools.combinations(doc.labels, 2):
-        if overlaps(doc.box(a), doc.box(b), pad=2):
-            bad.append((a["id"], b["id"]))
+        labels_by_page[doc.page_of(l["id"])].append(l)
+    for page, frames in frames_by_page.items():
+        for a, b in itertools.combinations(frames, 2):
+            if overlaps(doc.box(a), doc.box(b), pad=2):
+                bad.append((a["id"], b["id"]))
+        for l in labels_by_page.get(page, []):
+            for f in frames:
+                if overlaps(doc.box(l), doc.box(f), pad=2):
+                    bad.append((l["id"], f["id"]))
+    for page, labels in labels_by_page.items():
+        for a, b in itertools.combinations(labels, 2):
+            if overlaps(doc.box(a), doc.box(b), pad=2):
+                bad.append((a["id"], b["id"]))
     return bad
 
 
 def check_labels(doc):
-    """Every label text sits above a frame with one 6x24 bar 16 px to its left.
+    """Every frame label pairs with one 6x24 bar 16 px to its left.
 
-    Convention: label at (frame.x + 16, frame.y - 36); bar at
-    (label.x - 16, label.y + 2). Flags orphan labels, orphan/stray bars and
-    labels standing over the wrong frame.
+    Convention: label at (frame.x + 16, frame.y - 36) when it stands above
+    its frame; bar at (label.x - 16, label.y + 2) on canvas pages, or
+    (label.x - 24, label.y) in the Notes-page index grid. Reference-page
+    labels (Logo/Icon sheets) never had bars and are pairing-exempt. Since
+    the Round-18 page
+    reorganization most labels live on the "09 · Notes & Labels" index page
+    with no frame below them on that page — pairing (label<->bar, same page)
+    is still checked; the host-frame check applies only on pages that hold
+    frames, and index-only labels are counted separately, not flagged.
     """
     bars = [
-        k for k in doc.kids(doc.page1)
+        k for k in doc.nodes.values()
         if k["type"] == "rectangle" and "label bar" in (k.get("name") or "")
         and k.get("visible", True)
     ]
     labels = [l for l in doc.labels if l.get("visible", True)]
+    frames_by_page = defaultdict(list)
+    for f in doc.all_frames:
+        frames_by_page[doc.page_of(f["id"])].append(f)
     bad = []
+    indexed = 0
     for l in labels:
         lx, ly, _, _ = doc.box(l)
-        host = [
-            f for f in doc.frames
-            if abs(doc.box(f)[0] - (lx - 16)) < 1
-            and abs(doc.box(f)[1] - (ly + 36)) < 1
-        ]
-        if len(host) != 1:
-            bad.append(("label", l["id"], "frames below", [f["id"] for f in host]))
+        lpage = doc.page_of(l["id"])
+        if frames_by_page.get(lpage):
+            host = [
+                f for f in frames_by_page[lpage]
+                if abs(doc.box(f)[0] - (lx - 16)) < 1
+                and abs(doc.box(f)[1] - (ly + 36)) < 1
+            ]
+            if len(host) != 1:
+                bad.append(("label", l["id"], "frames below", [f["id"] for f in host]))
+        else:
+            indexed += 1
+        if lpage == REFERENCE_PAGE_ID:
+            continue
         matching = [
             b for b in bars
-            if abs(doc.box(b)[0] - (lx - 16)) < 1
-            and abs(doc.box(b)[1] - (ly + 2)) < 1
+            if doc.page_of(b["id"]) == lpage
+            and ((abs(doc.box(b)[0] - (lx - 16)) < 1 and abs(doc.box(b)[1] - (ly + 2)) < 1)
+                 or (abs(doc.box(b)[0] - (lx - 24)) < 1 and abs(doc.box(b)[1] - ly) < 1))
         ]
         if len(matching) != 1:
             bad.append(("label", l["id"], "bars", [b["id"] for b in matching]))
     for b in bars:
         bx, by, _, _ = doc.box(b)
+        bpage = doc.page_of(b["id"])
+        if bpage == REFERENCE_PAGE_ID:
+            continue
         matching = [
             l for l in labels
-            if abs(doc.box(l)[0] - (bx + 16)) < 1
-            and abs(doc.box(l)[1] - (by - 2)) < 1
+            if doc.page_of(l["id"]) == bpage
+            and ((abs(doc.box(l)[0] - (bx + 16)) < 1 and abs(doc.box(l)[1] - (by - 2)) < 1)
+                 or (abs(doc.box(l)[0] - (bx + 24)) < 1 and abs(doc.box(l)[1] - by) < 1))
         ]
         if len(matching) != 1:
             bad.append(("bar", b["id"], "labels", [l["id"] for l in matching]))
-    return len(labels), len(bars), bad
+    return len(labels), len(bars), bad, indexed
 
 
 def check_reachability(doc):
@@ -402,17 +462,21 @@ def check_reachability(doc):
             for a in it.get("actions") or []:
                 if a.get("dest"):
                     inbound[int(a["dest"])].add(n["id"])
-    return [f["name"] for f in doc.frames if f["id"] != 3 and f["id"] not in inbound]
+    return [f["name"] for f in doc.frames
+            if f["id"] != 3 and f["id"] not in EXEMPT_UNREACHABLE
+            and f["id"] not in inbound]
 
 
 def main():
     doc = Doc(sys.argv[1] if len(sys.argv) > 1 else "/tmp/opencode/doc.json")
     screens = sum(1 for f in doc.frames if f["height"] >= FULL_PAGE)
-    print(f"pages {len(doc.pages)} | page1 frames {len(doc.frames)} "
-          f"({screens} screens + {len(doc.frames) - screens} overlays) | labels {len(doc.labels)}")
+    print(f"pages {len(doc.pages)} | frames {len(doc.frames)} "
+          f"({screens} screens + {len(doc.frames) - screens} overlays, excl. reference page) "
+          f"| labels {len(doc.labels)}")
 
-    nlabels, bars, label_bad = check_labels(doc)
-    print(f"labels {nlabels} | label bars {bars} | label/bar/frame mismatches {len(label_bad)}")
+    nlabels, bars, label_bad, indexed = check_labels(doc)
+    print(f"labels {nlabels} | label bars {bars} | mismatches {len(label_bad)} "
+          f"| indexed (no host frame on page) {indexed}")
     for row in label_bad[:6]:
         print("   ", row)
 

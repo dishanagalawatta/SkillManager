@@ -1353,3 +1353,270 @@ low contrast 0 | small targets 0 (24 px rule) | unreachable 0
 interactions 821 | actions 855 | dead dests 0 | wrong affordance 0 | label mismatches 0
 exports: 12 PNGs incl. dialog-bring-to-project.png + prototype.html (144 frames, 11,931,065 bytes) newer than the saved file
 ```
+
+### Round-17 — "Show all skills" pill removed from Library frames
+
+Reported issue (on `library.png`): "why there is a show all skill button
+here? obviously in library it should show all skills in the library?"
+
+- **Rationale:** The Library list already shows all skills — in the real app
+  the list scrolls and the footer is a count label only (`footer_text` =
+  "{} skills" in `crates/sm-ui/src/library.rs`; the app has no such button).
+  The pill was a prototype-only navigation affordance to the paginated
+  All-skills frames 4213–4570 (`Library — All skills 1/8` … `8/8`). Those
+  frames stay reachable without it: the `53 skills` footer texts (1650 in
+  frame 3, 7344 in 7210, 2999 elsewhere) also navigate to 4213, and neither
+  the frames nor those footer texts (or their interactions) were touched.
+- **Nodes deleted (exactly 4, confirmed in the live document via
+  `node.find`/`node.get` before deletion):** in frame 3 `Library — Main
+  Window`, rectangle 5254 `show all skills pill` (170×32 at x24 y758) and
+  text 5255 `show all skills label` ("Show all skills"); in frame 7210
+  `Library — Compact rows`, rectangle 7392 `show all skills pill` (170×32
+  at x24 y758) and text 7393 `show all skills label` ("Show all skills").
+  Each carried one `onClick` navigate interaction to frame 4213. A
+  before/after diff of the converted JSON confirms nothing else changed:
+  the only common nodes that differ are frames 3 and 7210, and only in
+  their `children` lists (5254/5255 and 7392/7393 removed respectively).
+  No other node, layout, or interaction was changed.
+
+**Final verification output** (`figcraft-cli convert design/figcraft/skill-manager-ui.figcraft /tmp/opencode/sm-showall/doc-after.json`
+then `python3 design/figcraft/audit.py /tmp/opencode/sm-showall/doc-after.json`, exit 0):
+
+```
+pages 2 | page1 frames 144 (43 screens + 101 overlays) | labels 29
+labels 29 | label bars 29 | label/bar/frame mismatches 0
+outside frame 0
+text overlaps 0
+duplicates 0
+painted behind 0
+alignment pairs 571 | max|d| 0.5 | beyond 1px 0
+low contrast 0
+small targets 0
+dead dests 0 | wrong affordance 0 | label mismatches 0
+canvas overlaps 0
+unreachable 0 []
+interactions 817 | actions 851
+```
+
+**Exports.** After the final save: 2 frame PNGs re-exported
+(`library.png`, 105,348 bytes, 1336×856; `library-compact.png`, 103,671
+bytes, 1336×856) and `prototype.html` (144 frames, 11,920,727 bytes)
+regenerated via `file.exportPrototypeHtml`. `catalog-all.png` was not
+regenerated: it is the export of frame 3562 `Updates — Catalog (all)`
+(available-packages list), contains no thumbnails of frames 3/7210, and is
+therefore unaffected by this change. Rendered verification of frames 3
+and 7210 confirmed the pill is gone, the small grey `53 skills` footer
+remains at the bottom-left of the list pane in both, and the rest of the
+layout (list, inspector, Deploy…/Reveal in Files/Starred/Archive/Remove
+footer buttons) is unchanged.
+
+Current totals after Round 17:
+
+```
+frames 144 on page 1 (43 screens + 101 overlays) + 2 reference sheets on page 6109 | labels 29 | bars 29
+alignment pairs 571 | max|d| 0.5 | beyond 1px 0 | label/bar/frame mismatches 0
+outside 0 | painted-behind 0 | text_overlaps 0 | dups 0
+low contrast 0 | small targets 0 (24 px rule) | unreachable 0
+interactions 817 | actions 851 | dead dests 0 | wrong affordance 0 | label mismatches 0
+exports: 2 PNGs (library.png, library-compact.png) + prototype.html (144 frames, 11,920,727 bytes) newer than the saved file
+```
+
+### Round-18 — Correction: Round-17 redone from the unsaved multi-page version
+
+Round-17 was applied wrongly: headlessly (`figcraft-cli run --in …`) to the
+last-saved file on disk, without first saving the document that was open in
+the FigCraft app. The open window held unsaved edits — a reorganization of
+the single `Page 1` (202 top-level nodes) into nine named pages — and the
+tab subsequently reloaded the Round-17 disk version, dropping that
+reorganization from the window. Round-17's clean audit was true of the file
+it wrote, but that file was not the current design.
+
+- **Recovery source:** FigCraft's recovery autosave
+  `~/.config/FigCraft/Recovery/751348/1.figcraft` (00:10, 503,818 bytes,
+  md5 `7c9f043feb4294eb0b50d838f1f9637d`) still held the unsaved version.
+  Preserved copies: `design/figcraft/skill-manager-ui.UNSAVED-RECOVERY.figcraft`
+  (untracked, md5-identical) and
+  `/tmp/opencode/sm-showall/skill-manager-ui-UNsaved-recovery-751348.figcraft`.
+- **Unsaved edits vs saved HEAD** (converted-JSON diff): +8 page nodes
+  7695–7702 (`02 · QuickCopy`, `03 · Settings`, `04 · Updates`, `05 · Snap`,
+  `06 · Dialogs & File Choosers`, `07 · Overlays — Toasts`,
+  `08 · Overlays — Pickers`, `09 · Notes & Labels`), page 1 renamed
+  `01 · Library`, the 202 top-level nodes redistributed
+  15/8/4/6/3/7/90/11/58 across the nine pages, 203 nodes changed in
+  `parent`/`transform`/`name` only — zero content changes. The pill nodes
+  were still present.
+- **Redo:** the official file is now the recovery version with only the
+  four Round-17 nodes deleted (5254/5255 in frame 3, 7392/7393 in frame
+  7210). Converted-JSON diffs prove it: recovery → official removes exactly
+  `[5254, 5255, 7392, 7393]` (only frames 3/7210 `children` differ);
+  HEAD → official is −4 pill nodes, +8 pages, and the reorganization above.
+  Official file: 535,986 bytes, md5
+  `a7a57c4af03f043936dfddf2ef3454cf`. The app tab reloaded it from disk and
+  is clean (`dirty: false`, 10 pages incl. Design reference, frame 3 has
+  137 children, node 5254 absent) — window and disk are back in sync.
+- **Exports:** `library.png` (105,348 bytes) and `library-compact.png`
+  (103,671 bytes) re-exported from the merged file (sizes unchanged from
+  Round-17). `prototype.html` could not be regenerated from the merged
+  file: `file.exportPrototypeHtml` exports one page (`page?` defaults to
+  the current page) and from the merged file produced only the 15 frames
+  of `01 · Library`, leaving links to other pages out. The 144-frame
+  prototype (11,920,727 bytes, pill links absent) was therefore restored
+  from the pre-reorganization single-page pill-removed source (backed up
+  at `/tmp/opencode/sm-showall/skill-manager-ui-pillremoved-singlepage.figcraft`,
+  md5 `c349df8cffda4dc3ea7ef447a8eab51e`). A multi-page prototype export
+  workflow is a follow-up for when the page reorganization is adopted.
+- **Audit:** `audit.py` assumes all frames live on page 1, so on the merged
+  file it now reads only `01 · Library`: `pages 10 | page1 frames 15 … dead
+  dests 647 | label mismatches 27 … alignment pairs 95 | interactions 817 |
+  actions 851` (exit 0). The degradation is the single-page assumption —
+  frames/destinations on pages 02–09 are not read — not new defects: vs the
+  same audit on the recovery version (821/855, 97 pairs), the delta is
+  exactly the pill removal. Updating `audit.py` to read all pages is a
+  follow-up; until then the Round-16/17 zero-count totals describe the
+  pre-reorganization layout only.
+
+Current totals after Round 18:
+
+```
+frames 144 across pages 01–09 (43 screens + 101 overlays) + 2 reference sheets on page 6109
+interactions 817 | actions 851 | pill nodes 0
+exports: library.png + library-compact.png from merged file; prototype.html 144 frames / 11,920,727 bytes from pre-reorg single-page source (see above)
+recovery copy preserved: design/figcraft/skill-manager-ui.UNSAVED-RECOVERY.figcraft (untracked)
+```
+
+### Round-19 — Internal document name restored to `skill-manager-ui`
+
+The Round-18 merged file was first saved to `skill-manager-ui-merged.figcraft`,
+and `file.save` stamps the document's internal `name` from the target
+basename — so the official file (and its app tab) carried the internal name
+`skill-manager-ui-merged` despite the on-disk filename being correct.
+Fixed by renaming the document back in the app (`file.rename`, tab undo
+history: "Rename file"), delivering the renamed document's save
+(`file.saveAs {data: true}` → `skill-manager-ui.figcraft`, 714,656 base64
+chars = 535,992 bytes) and clearing the tab's unsaved flag
+(`file.markSaved` → `saved: true`). The delivered bytes are the official
+file now: 535,992 bytes, md5 `01d25e555a756d3ad85f550d1b3d7952`, internal
+name `skill-manager-ui` (`figcraft-cli info` agrees). Converted-JSON diff
+vs the Round-18 merged file: top-level `name` only — nodes identical.
+App tab verified clean afterwards: name `skill-manager-ui`, `dirty: false`,
+path `design/figcraft/skill-manager-ui.figcraft`, nine named pages intact.
+The Round-18 md5 above (`a7a57c4a…`) is superseded by this one; all other
+Round-18 content stands.
+
+### Round-20 — Deep audit: design vs. real app UI (plan)
+
+Method: full inventory both sides — app controls/labels/states extracted
+from `crates/sm-ui/src` (exact literals, interactive vs plain `GtkLabel`),
+design frames/elements/interactions extracted from the converted FigCraft
+JSON (146 frames, 817 interactions at audit start) — then reconciled
+item by item. Safety precondition (Round-18 lesson): app tab verified
+clean (`dirty: false`, name/path correct) before any edit; pre-audit file
+backed up to `/tmp/opencode/sm-audit2/skill-manager-ui.before-audit2.figcraft`
+(md5 `71063bf0…`, includes the user's 00:22 footer-text resize, which is
+part of the base). The class of defect hunted is the Round-17 one:
+design elements that look clickable or carry click actions but are plain
+labels (or absent) in the app, dead controls in the design, wrong
+destinations, and app states/controls the design misrepresents.
+
+| # | Sev | Finding (evidence) | Fix |
+|---|---|---|---|
+| F1 | HIGH | Inspector **Remove** pill+label in 5 Library frames (5363/5365, 5366/5368, 5369/5371, 5372/5374, 7397/7398) → toast 3473. App inspector footer has exactly Deploy…/Reveal in Files/Star/Archive (`library.rs:2554-2594`); only Remove in Library is per-annotation. | Delete all 10 nodes. Toast 3473 stays for real package/source removes. |
+| F2 | HIGH | Phantom **See all / show all** texts: QuickCopy 3558/3559/7205/7206, Updates 5250/5700/5845. No such strings/controls in app (grep = 0; QuickCopy history is an inline panel, catalog an inline section). | Delete the 7 text nodes. |
+| F3 | HIGH | **Invisible footer links**: `53 skills` labels 1650/2999/7344 navigate to All-skills sheets; app footer is a plain label (`library.rs:762`). | Strip interactions, keep labels. |
+| F4 | MED | Click actions on plain text: `Available packages` headings (1798/3176/5683/5828/6055), watch-banner rect+text (6420/6424, frame 6119), `Global shortcuts…` paragraphs (2026/6285). App: section heading, `AdwBanner`, guidance label — all non-interactive. | Strip interactions, keep visuals. Toasts 6103/7572/6473 become documented reference orphans. |
+| F5 | MED | **Ctrl+F hint** texts inside Library search field (5330/5331/5332/7396). App `GtkSearchEntry` has placeholder+tooltip only (`library.rs:2123-2135`); the shortcut exists but is unlabelled. (Settings binding labels `Ctrl+F` are real and stay.) | Delete the 4 hint nodes. |
+| F6 | MED | **Dead dropdowns** in some frames: Library 3741 (3856/3859) & 3929 (4045/4048) sort/collection rects unwired (wired in other frames); Snap frames 3193 (3232) & 5869 (5919) project dropdown unwired. | Wire copies of the wired counterparts (→4116/4124, →7436). |
+| F7 | MED | **Dead emoji cells** (2724–2747, frame 2615) in the modelled-expanded emoji popover; button label `Pick emoji` lacks the glyph the app button carries (`😀 Pick emoji`). | Wire cells with the button's closeOverlay interaction; fix label text. |
+| F8 | MED | Skill-row exemplar rects **navigate to the Search frame** (1613/2980/7309) or Main (3862). App row activation only selects the row. | Strip row-rect interactions (rects stay as row backgrounds). |
+| F9 | MED | **Snap button destination inconsistent**: frames 3/7210 → 3193 (fresh dialog), other Library frames → 2540 (captured state). | Unify 2845/2972/3837/4025 to 3193. |
+| F10 | MED | **Collapsed-categories popover** frame 7616 + chevron hit rect 7649 (7210 only). App collapses category headers inline, no popover/toast. | Delete hit rect and frame 7616 subtree. |
+| F11 | MED | File-chooser sidebar/back/forward hops change dialog *purpose* (e.g. Downloads → Search frame; Home → project chooser). Native chooser sidebar switches folders within the same dialog (Bounds: representative frames). | Strip sidebar-text and back/forward rect interactions in 3241/3320/3377 + 4171 (4168); keep search/view/NoForward wiring. |
+| F12 | MED | **Missing confirmation**: Settings project Remove pills (3 per Settings frame, destinations split 3473/6110) skip the app's `Remove project?` alert dialog (`settings.rs:256-289`); sources/packages correctly have none. | New frame `Dialog — Remove project confirmation` (cloned from 7670 shell, AdwAlertDialog copy); wire project-row Remove rects to it, Cancel → Settings 231, destructive Remove → toast 6110. |
+| F13 | LOW | Settings frame 231 shows **Compact rows switch ON** (orange track 1922, knob 1923 at x1190); app default OFF (6119 shows OFF correctly). | 231: track fill + knob x from 6119 OFF counterparts. |
+| F14 | LOW | Archived/Group toggles in preview frames 3/7210 navigate to no-preview frame 2876 (filter toggles don't blank the preview). | Point 1588/1591/7289/7292 to 3929 (all-off *with* preview); residual multi-toggle exemplar limitation documented, not rebuilt. |
+| F15 | MED | Content-completeness sheets (All-skills 4213–4570, QuickCopy All-skills 4605–5073, Clipboard history 5129, Catalog 3562) reachable only via the F2/F3 phantom links. | Move all 15 frames to Design reference page 6109 (test move on a temp copy first; fallback: keep in place + audit exemption). Internal sheet links stay. |
+| F16 | MED | Tooling assumes single-page file: `audit.py` reads page 1 only (15 frames, 647 false dead dests on the current file); `file.exportPrototypeHtml` exports one page only. | Orchestrator lane after design locks: multi-page `audit.py`; full prototype via flattened-temp export. |
+
+Verified correctly already (no change): `SKILL.md` chip, catalog
+`Installed`, package `Update` badge are plain labels in both app and
+design (non-interactive, pill-styled in both); row stars are decorative
+in both (the 6 star interactions are toggle-icon parts, by design);
+accent list (System + 9), sort options (Name/Path), version `1.0.0`,
+toast formats (e.g. `Starred {n} skills.`, `Compact rows on.`), field
+labels and captions spot-checked exact against `crates/sm-ui` literals;
+toast-card click-to-dismiss and toggle-to-state-frame navigation are
+prototype mechanics, kept and documented here. Frame 3 showing
+Archived+Group ON is an internally consistent non-default exemplar
+(defaults are shown in 2876/3929/2750) — documented, not rebuilt.
+
+**Round-20 results (implemented).** Safety gate passed first (app tab
+clean, correct name/path; pre-edit backup md5 `71063bf0…` at
+`/tmp/opencode/sm-audit2/backup-before-round20-impl.figcraft`). All edits
+were made on a copy via `figcraft-cli run` (`edit.delete`,
+`edit.duplicate`, `node.set`, `node.reparent`, `proto.interaction.*` —
+each command type tested on one node and convert-verified before mass
+application), validated by converted-JSON diff, then installed under the
+correct basename so the internal name stayed `skill-manager-ui`. F15
+moves use `node.reparent` (`node.set` has no `parent` key — verified by
+refusal on a scratch copy).
+
+- **Nodes:** 5,834 → 5,807. Removed 37: F1 **15** nodes (the plan's 10
+  rects/labels plus 5 trash-icon vectors 1710/3031/5367/5370/7403 the
+  plan missed — deleting only rect+label left a floating trash glyph,
+  caught in the first export and fixed), F2 7 texts, F5 4 hints, F10
+  hit rect 7649 + frame 7616 subtree (10). Added 10: new dialog frame
+  7703 subtree. Changed: 59 interaction strips/redests, 30 wiring adds
+  (F6 6 + F7 24 emoji cells), F12 settings rects 12, F13 switch fill/x,
+  F15 moves 15 (parent+transform), page/frame `children` lists; 141
+  further nodes differ only in `vectorRef` indexing after the icon
+  deletions (payloads verified identical, rendering unchanged).
+- **F12 dialog:** frame 7703 `Dialog — Remove project confirmation`
+  (page 06, cloned from 7670; card 480×190) with `Remove project?`,
+  body `“dotfiles” will be removed and its indexed skills will disappear
+  from the Library.`, Cancel → Settings 231, destructive Remove →
+  toast 6110. Project-row Remove rects rewired to it in all four
+  Settings frames (231: 1842/1851/1860, 6119: 6195/6204/6213, 6482:
+  6558/6567/6576, 6753: 6829/6838/6847; source pill 7028 untouched).
+- **F15:** all 15 completeness sheets now on Design reference (6109),
+  stacked from y9000; internal sheet links kept. App tab reloaded the
+  installed file clean (`dirty: false`, correct name/path; new frame
+  present, phantom nodes absent) — checked after install, not assumed.
+- **Exports:** `library.png`, `detail-nopreview.png`, `library-starred.png`,
+  `library-search.png`, `library-compact.png`, `quickcopy.png`,
+  `quickcopy-symlink.png`, `packages.png`, `settings.png`,
+  `dialog-edit-command.png` re-exported; new `dialog-remove-project.png`.
+  `prototype.html` (144 sections, 11,900,358 bytes, no phantom strings)
+  was regenerated by flattening a *temp* copy (all 144 app frames
+  reparented onto page 1, export, discard temp) because
+  `file.exportPrototypeHtml` only exports one page — the official
+  multi-page file is untouched by that step.
+- **Tooling (F16):** `audit.py` rewritten multi-page (frames from all
+  pages except Design reference; per-page canvas overlaps; label/bar
+  pairing by page with Notes-grid offset and index-page exemption;
+  reachability exemptions {6103, 7572, 6473, 2876} — 2876 became
+  unreachable when F14 redirected its only inbound toggles, kept as a
+  documented state exemplar). Final audit on the converted ROUND-20 file
+  (exit 0): `pages 10 | frames 129 (29 screens + 100 overlays, excl.
+  reference) | labels 31 — mismatches 0, indexed 29 | outside 0 | text
+  overlaps 0 | duplicates 0 | painted behind 0 | alignment pairs 507 max
+  0.5 beyond 0 | low contrast 0 | small targets 0 | dead dests 0 | wrong
+  affordance 0 | label mismatches 0 | canvas overlaps 0 | unreachable 0 |
+  interactions 797 | actions 831`. Official file md5
+  `9eb19ec281e88d89170dd98338ec2269` (523,883 bytes).
+- **Retained user edit (flagged, not overridden):** footer label 1650
+  sits at the sidebar's bottom-right (x454) from a pre-audit edit in the
+  app; the app's footer label is left-aligned (`library.rs:2320-2329`).
+  Left exactly as placed — restore to the left margin if that alignment
+  was incidental.
+
+Current totals after Round 20:
+
+```
+frames 129 on pages 01–08 (29 screens + 100 overlays) + 15 completeness sheets + 2 reference sheets on page 6109 | labels 31 | bars 29
+alignment pairs 507 | max|d| 0.5 | beyond 1px 0 | label/bar/frame mismatches 0 (29 indexed on Notes page)
+outside 0 | painted-behind 0 | text_overlaps 0 | dups 0
+low contrast 0 | small targets 0 (24 px rule) | unreachable 0 (4 documented exemptions)
+interactions 797 | actions 831 | dead dests 0 | wrong affordance 0 | label mismatches 0
+exports: 10 PNGs re-exported + dialog-remove-project.png (new) + flattened 144-frame prototype.html (11,900,358 bytes)
+official file md5 9eb19ec281e88d89170dd98338ec2269 (523,883 bytes), internal name skill-manager-ui
+```
