@@ -50,6 +50,25 @@ pub fn is_npx_package(source_url: &str) -> bool {
     source_url.starts_with("npx:")
 }
 
+/// Tooltip for the Pull button: for npx packages (button disabled)
+/// it explains why; otherwise it names the action. Pure.
+pub fn pull_button_tooltip(is_npx: bool, package_name: &str) -> String {
+    if is_npx {
+        "npx packages have no git clone to pull".to_string()
+    } else {
+        format!("Pull latest changes for {package_name}")
+    }
+}
+
+/// Tooltip for the Check button: see [`pull_button_tooltip`]. Pure.
+pub fn check_button_tooltip(is_npx: bool, package_name: &str) -> String {
+    if is_npx {
+        "npx packages have no git remote to check".to_string()
+    } else {
+        format!("Check for updates to {package_name}")
+    }
+}
+
 /// Validate an npx package spec (`owner/repo`): exactly one `/`,
 /// both parts non-empty, chars `[A-Za-z0-9._-]`, no `..` anywhere.
 /// Returns `(owner, repo)`. Pure.
@@ -482,6 +501,11 @@ pub enum UpdatesMsg {
     /// "Download <tag>" clicked (shown only when a newer release
     /// is known from the last check).
     DownloadClicked,
+    /// Re-read the installed packages from the source (sent by the
+    /// shell on navigating here, so installs/removals made while on
+    /// another page appear without a restart, mirroring Library's
+    /// refresh-on-navigate).
+    Refresh,
 }
 
 /// Transient feedback forwarded to the shell's toast overlay.
@@ -713,12 +737,9 @@ fn package_row_widget(
     pull_button.set_label("Pull");
     pull_button.set_sensitive(!is_npx);
     pull_button.add_css_class("sm-outline");
-    if is_npx {
-        pull_button.set_tooltip_text(Some("npx packages have no git clone to pull"));
-    }
     pull_button.set_valign(gtk4::Align::Center);
     let pull_accessible = format!("Pull latest changes for {}", package.name);
-    pull_button.set_tooltip_text(Some(&pull_accessible));
+    pull_button.set_tooltip_text(Some(&pull_button_tooltip(is_npx, &package.name)));
     pull_button.update_property(&[gtk4::accessible::Property::Label(&pull_accessible)]);
     let pull_id = package.id.clone();
     let pull_sender = sender.clone();
@@ -731,12 +752,9 @@ fn package_row_widget(
     check_button.set_label("Check");
     check_button.set_sensitive(!is_npx);
     check_button.add_css_class("sm-outline");
-    if is_npx {
-        check_button.set_tooltip_text(Some("npx packages have no git remote to check"));
-    }
     check_button.set_valign(gtk4::Align::Center);
     let check_accessible = format!("Check for updates to {}", package.name);
-    check_button.set_tooltip_text(Some(&check_accessible));
+    check_button.set_tooltip_text(Some(&check_button_tooltip(is_npx, &package.name)));
     check_button.update_property(&[gtk4::accessible::Property::Label(&check_accessible)]);
     let check_id = package.id.clone();
     let check_sender = sender.clone();
@@ -1221,6 +1239,9 @@ impl SimpleComponent for Updates {
 
     fn update(&mut self, msg: Self::Input, sender: ComponentSender<Self>) {
         match msg {
+            UpdatesMsg::Refresh => {
+                self.refresh_packages(sender.input_sender());
+            }
             UpdatesMsg::CheckClicked => {
                 let result = self.source.check_for_update();
                 self.update_tag = result.clone().ok().flatten();
@@ -1698,6 +1719,29 @@ mod tests {
         assert!(is_npx_package("npx:vercel-labs/skills"));
         assert!(!is_npx_package("https://github.com/x/y.git"));
         assert!(!is_npx_package(""));
+    }
+
+    #[test]
+    fn pull_and_check_tooltips_explain_npx_disabled_state() {
+        // Regression: the generic tooltip overwrote the npx
+        // explanation, leaving a disabled button with a misleading
+        // "action" tooltip.
+        assert_eq!(
+            pull_button_tooltip(true, "skills"),
+            "npx packages have no git clone to pull"
+        );
+        assert_eq!(
+            check_button_tooltip(true, "skills"),
+            "npx packages have no git remote to check"
+        );
+        assert_eq!(
+            pull_button_tooltip(false, "skills"),
+            "Pull latest changes for skills"
+        );
+        assert_eq!(
+            check_button_tooltip(false, "skills"),
+            "Check for updates to skills"
+        );
     }
 
     #[test]

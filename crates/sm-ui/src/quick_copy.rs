@@ -127,6 +127,11 @@ pub enum QuickCopyMsg {
     EditCommandClicked,
     /// Command edit-dialog Save: (command_id, name, icon).
     CommandEditSave(String, String, Option<String>),
+    /// Re-read projects/skills/commands/history from the source
+    /// (sent by the shell on navigating here, so changes made while
+    /// on another page — e.g. Settings add-project — appear without
+    /// a restart, mirroring Library's refresh-on-navigate).
+    Refresh,
 }
 
 pub struct QuickCopy {
@@ -158,6 +163,11 @@ pub struct QuickCopy {
     deploy_symlink: bool,
     command_skills_list: gtk4::FlowBox,
     commands_dropdown: gtk4::DropDown,
+    /// Dropdown handles kept so `Refresh` can rebuild their models
+    /// in place (project picker + both deploy pickers).
+    project_dropdown: gtk4::DropDown,
+    deploy_skill_dropdown: gtk4::DropDown,
+    deploy_project_dropdown: gtk4::DropDown,
     header_count_text: String,
     command_entry: gtk4::Entry,
     history_list: gtk4::ListBox,
@@ -181,6 +191,79 @@ impl QuickCopy {
 
     fn selected_command_row(&self) -> Option<&CommandRow> {
         self.command_rows.get(self.selected_command)
+    }
+
+    /// Refresh-on-navigate: rebuild every source-backed list from the
+    /// source (projects, per-project skills, deploy pickers, commands,
+    /// history, header count), preserving dropdown selections by id
+    /// where the entry still exists.
+    fn refresh_inventory(&mut self, sender: &relm4::Sender<QuickCopyMsg>) {
+        let selected_project_id = self
+            .projects
+            .get(self.project_dropdown.selected() as usize)
+            .map(|p| p.id.clone());
+        let deploy_skill_id = self
+            .all_skills
+            .get(self.selected_deploy_skill)
+            .map(|s| s.id.clone());
+        let deploy_project_id = self
+            .projects
+            .get(self.selected_deploy_project)
+            .map(|p| p.id.clone());
+
+        self.projects = self.source.projects();
+        let project_idx = selected_project_id
+            .as_deref()
+            .and_then(|id| self.projects.iter().position(|p| p.id == id))
+            .unwrap_or(0);
+        let project_labels: Vec<String> = self.projects.iter().map(|p| p.name.clone()).collect();
+        fill_dropdown(&self.project_dropdown, &project_labels, project_idx);
+
+        self.skills = self.skills_for_project(project_idx);
+        self.selected_skill_idx = 0;
+        self.status.clear();
+        fill_skills_list(&self.skills_list, &self.skills, 0, sender);
+
+        self.all_skills = self.source.all_skills();
+        let skill_labels: Vec<String> = self.all_skills.iter().map(|s| s.name.clone()).collect();
+        let skill_idx = deploy_skill_id
+            .as_deref()
+            .and_then(|id| self.all_skills.iter().position(|s| s.id == id))
+            .unwrap_or(0);
+        self.selected_deploy_skill = if skill_labels.is_empty() {
+            0
+        } else {
+            skill_idx.min(skill_labels.len() - 1)
+        };
+        fill_dropdown(
+            &self.deploy_skill_dropdown,
+            &skill_labels,
+            self.selected_deploy_skill,
+        );
+
+        let deploy_project_idx = deploy_project_id
+            .as_deref()
+            .and_then(|id| self.projects.iter().position(|p| p.id == id))
+            .unwrap_or(0);
+        self.selected_deploy_project = if project_labels.is_empty() {
+            0
+        } else {
+            deploy_project_idx.min(project_labels.len() - 1)
+        };
+        fill_dropdown(
+            &self.deploy_project_dropdown,
+            &project_labels,
+            self.selected_deploy_project,
+        );
+
+        self.header_count_text = format!(
+            "{} skills · {} projects",
+            self.all_skills.len(),
+            self.projects.len()
+        );
+        self.refresh_commands(sender);
+        self.refresh_history(sender);
+        self.clear_sync_summaries(sender);
     }
 
     fn refresh_commands(&mut self, sender: &relm4::Sender<QuickCopyMsg>) {
@@ -1130,6 +1213,9 @@ impl SimpleComponent for QuickCopy {
             deploy_symlink: false,
             command_skills_list: command_skills_box_widget.clone(),
             commands_dropdown: commands_dropdown_widget.clone(),
+            project_dropdown: project_dropdown_widget.clone(),
+            deploy_skill_dropdown: deploy_skill_dropdown_widget.clone(),
+            deploy_project_dropdown: deploy_project_dropdown_widget.clone(),
             header_count_text,
             command_entry: command_entry_widget.clone(),
             history_list: history_box_widget.clone(),
@@ -1196,6 +1282,9 @@ impl SimpleComponent for QuickCopy {
                     }
                     let _ = sender.output(QuickCopyOutput::Toast(self.status.clone()));
                 }
+            }
+            QuickCopyMsg::Refresh => {
+                self.refresh_inventory(sender.input_sender());
             }
             QuickCopyMsg::SkillActivated(index) => {
                 self.selected_skill_idx = index as usize;

@@ -222,6 +222,26 @@ pub fn shortcut_label(trigger: &str) -> String {
     }
 }
 
+/// Every shortcut-editor row: in-app actions first, then system-wide
+/// portal actions, each with its stored trigger. The single
+/// row-building path for both initial fill and refresh — keeping the
+/// portal rows in the refresh path (they previously vanished from
+/// the list after the first rebind/reset refresh). Pure apart from
+/// the injected source.
+pub fn all_shortcut_rows(source: &dyn SettingsSource) -> Vec<(String, String, String)> {
+    SHORTCUT_ACTIONS
+        .iter()
+        .map(|(key, label, _)| (key.to_string(), label.to_string(), source.shortcut(key)))
+        .chain(GLOBAL_HOTKEY_ACTIONS.iter().map(|(key, label, _)| {
+            (
+                key.to_string(),
+                label.to_string(),
+                source.global_hotkey(key),
+            )
+        }))
+        .collect()
+}
+
 /// Allowed accent values (persisted under `accent`): `system`
 /// (default) plus the GNOME accent names. Pure list.
 pub const ACCENT_NAMES: [&str; 10] = [
@@ -1377,6 +1397,44 @@ mod tests {
         assert!(source.compact_rows());
         source.set_compact_rows(false).unwrap();
         assert!(!source.compact_rows());
+    }
+
+    #[test]
+    fn all_shortcut_rows_includes_in_app_and_system_wide_rows() {
+        // Regression: the refresh path used to rebuild the editor
+        // from SHORTCUT_ACTIONS only, so the three system-wide rows
+        // vanished after the first rebind/reset refresh.
+        let mut source = InMemorySettingsSource::demo();
+        source.set_shortcut("library", "<Super>l").unwrap();
+        source
+            .set_global_hotkey("hotkey_quickcopy", "<Control><Alt>q")
+            .unwrap();
+
+        let rows = all_shortcut_rows(&source);
+        assert_eq!(
+            rows.len(),
+            SHORTCUT_ACTIONS.len() + GLOBAL_HOTKEY_ACTIONS.len()
+        );
+        let keys: Vec<&str> = rows.iter().map(|(k, _, _)| k.as_str()).collect();
+        assert_eq!(
+            keys,
+            [
+                "library",
+                "quickcopy",
+                "updates",
+                "settings",
+                "focus_search",
+                "refresh_library",
+                "cycle_theme",
+                "hotkey_snap",
+                "hotkey_library",
+                "hotkey_quickcopy",
+            ]
+        );
+        // Stored triggers flow through for both row groups.
+        assert_eq!(rows[0].2, "<Super>l");
+        assert_eq!(rows[7].2, "Ctrl+Shift+S");
+        assert_eq!(rows[9].2, "<Control><Alt>q");
     }
 
     #[test]

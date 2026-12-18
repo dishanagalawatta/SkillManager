@@ -923,3 +923,433 @@ the throwaway verify image so Adwaita symbolic icons rasterise).
 - **Outstanding:** moderated participant usability testing (T1–T19, ~5 participants) has
   not run; no participant channel exists in this environment. Do not treat the automated
   and screenshot verification above as participant evidence.
+
+### Round-13 — Deep audit against `crates/sm-ui`: missing states, dropdowns, toasts and wiring added
+
+The FigCraft file was compared screen-by-screen against the shipping GTK views
+(`settings.rs`, `quick_copy.rs`/`quick_copy_model.rs`, `library.rs`/`library_model.rs`,
+`updates.rs`, `app.rs`). Labels may differ; every semantic state and action surfaced by the
+app is now represented in the design.
+
+**New screens (4, all 1280-wide full pages):**
+
+| ID | Frame | Coverage added |
+|---|---|---|
+| 6482 | Settings — Portal unavailable | Portal guidance text (`On this Ubuntu version … add: Name 'SkillManager Snap', Command 'skill-manager --activate snap'.`), diagnostics `Shortcuts portal unavailable`, guidance tap → portal toast |
+| 6753 | Settings — Skill source added | `~/Documents/shared-skills` row with Rescan/Remove pills, footer `3 projects · 58 skills`, diagnostics `58` skills / portal available |
+| 7030 | QuickCopy — Symlink mode | Symlink selected in Deploy row, caption `Mode: symlink skills into the project instead of copying files. Deploy applies the choice.`, Copy pill navigates back to 2105 |
+| 7210 | Library — Compact rows | Tighter Library rows, selected rows still show the accent bar, footer `53 skills` + `Show all skills`, Compact rows toggle target |
+
+**New overlays (20):**
+
+- 14 state toasts: 6425 ProjectAdded (`Project added: dotfiles (indexed 5 skills).`),
+  6429 SourceAdded, 6433 SourceRescan, 6437 SourceRemoved, 6441 AppearanceSet,
+  6445 AccentSet, 6449 CollectionMemberRemoved, 6453 CommandEdited,
+  6457 PackageUpdated, 6461 PackageInstalled, 6465 NpxInstalled,
+  6469 ReportSaved, 6473 HotkeysUnavailable, 6478 RebindCancelled.
+- 6 dropdowns: 7405 Appearance (System/Light/Dark), 7413 Accent (10 colours),
+  7428 Collection select (`Default` only — the Settings selector is not the Library filter),
+  7436 Project select (3 projects, no `All projects` — distinct from filter 4107),
+  7444 Command select, 7451 Deploy skill.
+
+**Copy / stale-node corrections:** 1650 and 2999 → `53 skills`; 3447 → `53 skills · 3 projects`;
+3875 and 4058 → `2 skills`; 3472 → `Indexed 53 skills.`; legacy detail nodes 5284–5287 deleted.
+
+**Interaction wiring completed:** detail dropdowns 5268/5271/5274 → 4107/4116/4124; Settings
+controls in 231 and 6119; QuickCopy controls in 2105; Snap controls in 2540/5869; file-chooser
+accept buttons → new toasts/screens; dialog confirm actions → toasts; Updates install buttons;
+Rebind cancel → `RebindCancelled`; Compact rows toggle → 7210. Labels inside interactive
+rectangles were auto-centred to the 1 px vertical rule; the new compact-library chevrons
+(7388–7390) were moved to y 316/444/568 to clear row text.
+
+**Visual QA fixes (found by rendered-PNG inspection of the new/changed frames):**
+
+- Settings 231, 6482, 6753: rebind footnote changed to one line (width 520, y 1134) and no
+  longer clips the card bottom; Database row moved y 1358 → 1354 to clear the Copy/Export
+  buttons; the first SYSTEM-WIDE row gained its missing `Rebind` and `Reset` labels
+  (new nodes 7458–7463, appended after their control rectangles).
+- QuickCopy 2105, 7030: scrollbar track/thumb moved x 1216 → 1224 so it clears the skill-row
+  `Copy` pills; 7030 Deploy mode pills now follow the selected/unselected style of 2105
+  (`Copy` white with outline, `Symlink` filled).
+- Archived library rows keep the intentional 0.55 opacity; long row subtitles ellipsize at
+  400 px exactly as the existing standard Library rows already do.
+
+**Final verification output** (`figcraft-cli convert design/figcraft/skill-manager-ui.figcraft /tmp/opencode/doc.json`
+then `python3 design/figcraft/audit.py /tmp/opencode/doc.json`, exit 0):
+
+```
+pages 2 | page1 frames 106 (42 screens + 64 overlays) | labels 29
+labels 29 | label bars 29 | label/bar/frame mismatches 0
+outside frame 0
+text overlaps 0
+duplicates 0
+painted behind 0
+alignment pairs 567 | max|d| 0.0 | beyond 1px 0
+low contrast 0
+small targets 0
+dead dests 0 | wrong affordance 0 | label mismatches 0
+canvas overlaps 0
+unreachable 0 []
+interactions 792 | actions 819
+```
+
+**Exports.** After the final save: 31 new/changed frame PNGs (4 new screens +
+`settings.png`, `library.png`, `library-starred.png`, `library-search.png`,
+`detail-nopreview.png`, `quickcopy.png`, `toast-rescan.png`, plus 20 new overlay PNGs:
+`toast-projectadded.png`, `toast-sourceadded.png`, `toast-sourcerescan.png`,
+`toast-sourceremoved.png`, `toast-appearanceset.png`, `toast-accentset.png`,
+`toast-collectionmemberremoved.png`, `toast-commandedited.png`, `toast-packageupdated.png`,
+`toast-packageinstalled.png`, `toast-npxinstalled.png`, `toast-reportsaved.png`,
+`toast-hotkeysunavailable.png`, `toast-rebindcancelled.png`, `toast-appearancedropdown.png`,
+`toast-accentdropdown.png`, `toast-collectionselect.png`, `toast-projectselect.png`,
+`toast-commandselect.png`, `toast-deployskill.png`) and `prototype.html` (106 frames,
+11,213,502 bytes) were re-exported from the saved file. Rendered verification of the fixed
+Settings/QuickCopy frames confirmed the footnote, Database spacing, portal labels, scrollbar
+clearance and mode-pill styling are clean.
+
+**Known bounds:** `prototype.html` still drops overlays/scroll-to actions (tool limitation;
+the `.figcraft` graph contains all 106 frames and all 792 interactions). Moderated usability
+testing remains outstanding.
+
+Current totals after Round 13:
+
+```
+frames 106 on page 1 (42 screens + 64 overlays) + 2 reference sheets on page 6109 | labels 29 | bars 29
+canvas adds 4 screens at y 20248 and 20 overlays on rows y 21772 / 21972 / 22172 | overlaps 0
+alignment pairs 567 | max |dy| 0.0 | beyond 1px 0 | label/bar/frame mismatches 0
+outside 0 | painted-behind 0 | text_overlaps 0 | dups 0
+low contrast 0 | small targets 0 (24 px rule) | unreachable 0
+interactions 792 | actions 819 | dead dests 0 | wrong affordance 0 | label mismatches 0
+exports: 31 new/changed PNGs + prototype.html (106 frames) newer than the saved file
+```
+
+### Round-14 — Exhaustive source-to-design verification (all `crates/sm-ui` views)
+
+Round 13 claimed coverage by screen/state category. This round re-verified it properly:
+a per-view inventory of **every** user-visible control, state and status/toast string in
+`app.rs`, `library.rs`/`library_model.rs`, `quick_copy.rs`/`quick_copy_model.rs`/
+`commands_model.rs`, `settings.rs`/`settings_model.rs`/`tasks_model.rs`, and
+`updates.rs` (plus Snap/Edit dialogs and file choosers), cross-checked against the texts
+of a fresh `figcraft-cli convert` of the saved design, then fixed everything found.
+
+**Verbatim text corrections in existing frames**
+
+- Settings: Diagnostics `Database` value `skills.db` → `skill-manager.db` (all 4 frames);
+  invented caption `Changes apply immediately` → real appearance caption
+  `System follows your GNOME light/dark appearance. Shortcut: Ctrl+T cycles.`;
+  invented Projects footer `3 projects · 53/58 skills` deleted; `Font set to the system
+  default.` (a string the code never produces) → `Font set to Ubuntu Sans.`
+- QuickCopy: phantom symlink-mode caption in 7030 → the code's single static caption
+  `Mode: copy files or symlink them into the project. Deploy applies the choice.`;
+  invented `Skill:`/`Project:` dropdown prefixes removed; generic `Command created.` /
+  `Added to command.` → `Created command 'Release checklist'.` /
+  `Added seo-audit to Opening workflow.`; `Checked 1 project:` → `Checked 1 project(s):`
+- Library: inspector meta `· Updated 12 Dec 2026` suffix (not in code) removed;
+  bare tags → `Tags: seo, audit, growth`; closed Sort field `Sort: Name` → `Name`;
+  References per-file rows + `Copy` buttons + `2 files` count (not in code) → the code's
+  single joined label `references/technical-seo.md, references/on-page-and-content.md`;
+  `Revealed in Files.` → `Revealed: ~/sm/Marketing_Skills/skills/seo-audit/SKILL.md`;
+  generic `Copied to clipboard` → `Copied: ~/.agents/skills/brainstorming`
+- Updates/Snap: `Removed.` toasts carried an invented **Undo** action (no `Undo` exists
+  in `crates/sm-ui`) — removed; npx row detail `npx · 18 skills` → `— · 18 skills`
+  (code renders the missing version as `—`); Snap save caption →
+  `Saved to ~/Projects/27-SkillManager/skill-manager/snapshots/snap.png and copied.`;
+  copy-failed status → `Copy failed: clipboard unavailable — saved to ~/snapshots/snap.png`;
+  invented `Crop:` labels, `Capture to enable saving` and destination-path captions deleted
+
+**Structural fixes**
+
+- Settings accent control was drawn as swatch circles + a colour-names line; the code
+  control is a dropdown. Swatches removed in all 4 Settings frames and replaced with a
+  real dropdown field (`System`, wired to `Overlay — Accent dropdown`), whose selected
+  row was also wrong (Blue) — now `System` selected in 7413.
+- Settings `Projects` subtitle (`Folders indexed automatically. Their skills appear in
+  the Library under the project name.`) was absent in every frame — added under the title.
+- Edit-package dialog gained its missing `Source URL` caption; Edit-command dialog gained
+  the `Icon (emoji or text)` caption (rows shifted +16 px to fit).
+- Catalog frame (3562) descriptions/bylines were invented prose; replaced with the real
+  `BUILTIN_CATALOG` entries from `crates/sm-domain/src/catalog.rs` (descriptions widened
+  to 980 px), `Featured` badges, `7 packages · featured first` caption and `← Updates`
+  back pill deleted (code: one scroll page, featured-first ordering only). Main-page
+  bounded rows now carry the real `by {author} · {tags}` bylines.
+- Snap pre-capture dialog (3193) omitted the Paste button (always enabled in code) — added;
+  its `Width`/`Height` crop labels were squeezed into 14 px boxes and rendered as stacked
+  fragments — widened to 36/40 px (found by rendered-PNG inspection, then re-verified clean).
+- Variant exemplars distributed across the existing clone frames: `Go to Library`/`Alt+2`
+  non-armed row (6753, previously armed in all frames), appearance closed value `Light`
+  and filled font value `Monospace` (6482), Compact-rows OFF switch (6119),
+  no-match footer `0 skills` (2750).
+
+**39 new overlays** (canvas rows from y 22852, x step 710; new missing outcome/state strings,
+each wired from its triggering control — alternate outcomes of one control are exemplified
+across clone frames or chained from a sibling toast's pill, the established convention):
+
+- Settings (13): NoProjectSelected, NoCollectionSelected, NoCollectionProjectSelected,
+  RemovedCollection, ShortcutCaptured (`Go to Updates set to Alt+5.`), ResetAllShortcuts,
+  CompactOff, CopiedSnapCommand (`Copied: skill-manager --activate snap`), CopyFailed,
+  FontReset, CouldNotSaveReport, FolderChooserFailed, NotAFolder
+- QuickCopy (11): UpToDate, StaleStatus, NotDeployedYet, NothingToCheck, NothingToDeploy,
+  NoSkillSelected, NoCommandSelected, PullUpdated, PullAlreadyUpToDate, CommandNameEmpty,
+  RemovedFromCommand (new 24 px hit rect on the chip ✕)
+- Library/Snap (10): AlreadyStarred, CopiedReferences, RevealFailed, LibraryUpdated
+  (watcher-notice toast, wired from the 6119 banner), PasteSent, NoSnapProject,
+  DrawRectFirst, PickColourFirst, CaptureDisplayFailed, CollapsedCategories
+  (`Design`/`Development`/`Uncategorised` with `›` chevrons — collapsed group headers
+  and the uncategorised fallback, previously unmodelled)
+- Updates (5): PackageRemoved, InstalledFromUrl (`Installed 12 skills.` — URL installs
+  were wired to the catalog-pattern toast), PackageUpdateAvailable, PackageUpToDate,
+  PackageNameEmpty (chained from the PackageUpdated toast)
+- Also rewired: member-remove buttons → `Removed {project} from {collection}.` overlay,
+  catalog `Install` pills → `Installed {name} ({n} skills).` toast (were navigating to
+  Library), generic outcome toasts → verbatim templates (`Added task '…'.`,
+  `Created collection '…'.`, `Added {skill} to {command}.`, `Reset to Alt+1.`,
+  `Indexed 53 skills for skill-manager.`, `Appearance set to dark.`,
+  `Downloaded SkillManager.deb — open it from Downloads to install`)
+
+**Final verification output** (`figcraft-cli convert design/figcraft/skill-manager-ui.figcraft /tmp/opencode/doc14.json`
+then `python3 design/figcraft/audit.py /tmp/opencode/doc14.json`, exit 0):
+
+```
+pages 2 | page1 frames 145 (42 screens + 103 overlays) | labels 29
+labels 29 | label bars 29 | label/bar/frame mismatches 0
+outside frame 0
+text overlaps 0
+duplicates 0
+painted behind 0
+alignment pairs 577 | max|d| 0.5 | beyond 1px 0
+low contrast 0
+small targets 0
+dead dests 0 | wrong affordance 0 | label mismatches 0
+canvas overlaps 0
+unreachable 0 []
+interactions 824 | actions 858
+```
+
+**Exports.** After the final save: 78 frame PNGs (39 changed existing frames incl. all
+Settings/Library/QuickCopy/Snap/dialog/Updates frames touched above, plus 39 new overlay
+PNGs `toast-<slug>.png`) and `prototype.html` (145 frames, 11,978,123 bytes) re-exported
+from the saved file. Rendered-PNG inspection of settings, catalog, library, snap-empty,
+both edit dialogs, collapsed-categories, accent dropdown, copied/removed toasts and
+no-match frames: clean after the Width/Height label fix.
+
+**Coverage bounds (verified, deliberate)**
+
+- **Tooltips and accessible names are not modelled** in any frame (FigCraft frames have
+  no hover/screen-reader text layer). Every visible label, placeholder and status string
+  is modelled; tooltip/accessible strings were inventoried during this audit (e.g.
+  `Copy reference for {name}`, `Remove annotation: …`, `Project to copy skills from`)
+  but have no frame representation.
+- **Status-line channel:** several pages show outcomes in a pinned status revealer
+  (status-only in code, no toast). The design represents those outcome strings as toast
+  overlays — the string and trigger are covered, the channel differs.
+- **Internal validation passthroughs** (`invalid project id: …`, `unknown shortcut
+  action: …`, `source already added: …`, `could not determine home directory`, …) surface
+  verbatim in code status lines. The design represents the failure channel with sample
+  failure overlays (CopyFailed included this round), not one frame per internal string.
+- **Scroll lists** are represented as paginated frames (Library 1/8–8/8, QuickCopy 1/5–5/5,
+  catalog bounded rows + `See all 7 ›` → full catalog); the code scrolls single lists.
+- **Narrow-window collapsed split** (`Back`/`Details` inspector-only state) is not modelled:
+  all design frames are the 1280 px window.
+- **Blank-in-code empty states** (Settings Projects/Collections/Members/Tasks and the
+  QuickCopy skill list render empty lists with no placeholder text) are not framed —
+  there is no copy to model; populated cards represent the components. The Library
+  empty-inventory state does have copy and is framed (2433).
+- Dead code strings (`Page::placeholder()`, the period variant of `No skills found yet.`,
+  batch-bar 0/1-skill singulars) are unreachable in the app and not modelled.
+- Code-side bugs noted during the audit (not design gaps): npx Pull/Check tooltips in
+  `updates.rs:721/739` are overwritten by the accessible-labelled tooltip, so the intended
+  strings at :717/:735 never display (the design's NpxNote overlay merges them);
+  the Export-report chooser silently swallows non-dismissed save errors
+  (`settings.rs` ~2058) although `Could not save report: …` exists for write failures.
+- `prototype.html` still drops overlays/scroll-to actions (tool limitation; the
+  `.figcraft` graph contains all 145 frames and 824 interactions).
+
+Current totals after Round 14:
+
+```
+frames 145 on page 1 (42 screens + 103 overlays) + 2 reference sheets on page 6109 | labels 29 | bars 29
+canvas adds 39 overlays on rows y 22852..23852 | overlaps 0
+alignment pairs 577 | max |dy| 0.5 | beyond 1px 0 | label/bar/frame mismatches 0
+outside 0 | painted-behind 0 | text_overlaps 0 | dups 0
+low contrast 0 | small targets 0 (24 px rule) | unreachable 0
+interactions 824 | actions 858 | dead dests 0 | wrong affordance 0 | label mismatches 0
+exports: 78 PNGs + prototype.html (145 frames) newer than the saved file
+```
+
+### Round-15 — QuickCopy-owned copy actions removed from Library; Compact rows gets a Library card
+
+Reported issue: settings/controls that belong to QuickCopy were sitting in
+the Library section, and a Library-only setting sat in the wrong Settings
+card. Fixed in code (`crates/sm-ui`) and mirrored here:
+
+- **Library frames** (3 Main Window, 2876 Detail · No preview, 3741 Starred
+  only, 3929 Search, 7210 Compact rows): inspector **Copy reference** button
+  (rect + copy icon pair + label + interaction) and batch-bar **Copy
+  references** deleted. Remaining footer buttons re-flowed to the original
+  584→1256 span (Reveal/Star/Archive/Remove widened, icons/labels shifted
+  with their rects); batch **Star all / Archive / Clear** re-spread across
+  the freed bar width (Archive x 284→340, Clear back to its right-anchored
+  x468). Reference copying now exists only in QuickCopy frames, where the
+  per-client format pills are.
+- **Overlay — CopiedReferences (7564) deleted**: its only inbound trigger
+  was the Library batch button, so the audit flagged it unreachable.
+  Canvas row y 23452 closed up (RevealFailed/LibraryUpdated shifted left
+  one slot); `toast-copiedreferences.png` removed.
+- **Settings frames** (231, 6119 Watching off, 6482 Portal unavailable,
+  6753 Skill source added): **Compact rows** group (label, caption, toggle
+  track/knob, CompactOn/CompactOff wiring preserved) moved out of the
+  Appearance card into a new **Library** card directly below it (same card
+  style: `#FFFFFF` fill, `#DEDAD3` stroke, radius 14), title + the row only
+  — matching the GTK card. The Appearance footnote caption moved inside
+  the Appearance card under Font (box narrowed 556→532 px so its
+  right-aligned ink ends 24 px inside the card edge, not on the border);
+  Keyboard Shortcuts and below shifted
+  down 68 px, scrollbar track extended, frames grew 68 px. ON exemplar in
+  231/6482/6753, OFF in 6119, as before.
+
+**Final verification output** (`figcraft-cli convert design/figcraft/skill-manager-ui.figcraft /tmp/opencode/doc15.json`
+then `python3 design/figcraft/audit.py /tmp/opencode/doc15.json`, exit 0):
+
+```
+pages 2 | page1 frames 144 (42 screens + 102 overlays) | labels 29
+labels 29 | label bars 29 | label/bar/frame mismatches 0
+outside frame 0
+text overlaps 0
+duplicates 0
+painted behind 0
+alignment pairs 574 | max|d| 0.5 | beyond 1px 0
+low contrast 0
+small targets 0
+dead dests 0 | wrong affordance 0 | label mismatches 0
+canvas overlaps 0
+unreachable 0 []
+interactions 815 | actions 849
+```
+
+**Exports.** After the final save: 10 frame PNGs re-exported (`library.png`,
+`detail-nopreview.png`, `library-starred.png`, `library-search.png`,
+`library-nomatch.png`, `library-compact.png`, `settings.png`,
+`settings-watching-off.png`, `settings-portal-unavailable.png`,
+`settings-source-added.png`) and `prototype.html` (144 frames,
+11,948,720 bytes) regenerated via `file.exportPrototypeHtml`. Rendered
+verification of frames 3, 231, 2876, 3741, 3929, 6119 and 7210 confirmed
+the re-flowed Library footer/batch bar and the new Library card (toggle
+ON in 231, OFF in 6119); a zoomed crop confirmed the Appearance caption
+now clears the card border.
+
+Current totals after Round 15:
+
+```
+frames 144 on page 1 (42 screens + 102 overlays) + 2 reference sheets on page 6109 | labels 29 | bars 29
+alignment pairs 574 | max|d| 0.5 | beyond 1px 0 | label/bar/frame mismatches 0
+outside 0 | painted-behind 0 | text_overlaps 0 | dups 0
+low contrast 0 | small targets 0 (24 px rule) | unreachable 0
+interactions 815 | actions 849 | dead dests 0 | wrong affordance 0 | label mismatches 0
+exports: 10 PNGs + prototype.html (144 frames, 11,948,720 bytes) newer than the saved file
+```
+
+### Round-16 — Library is a project-agnostic store; Bring to project (Deploy) dialog
+
+The Library no longer browses by project. Project browsing ties are cut and
+the way to put a store skill into a project is the new bring-to-project
+action, mirrored here from the decided strings:
+
+- **Library frames** (3 Main Window, 2876 Detail · No preview, 3741 Starred
+  only, 3929 Search, 2750 No match, 7210 Compact rows): the **All projects**
+  filter dropdown (rect + label + chevron: e.g. 1594/1595/5526 in frame 3)
+  is deleted in all six. The Sort and All-collections fields shift left and
+  widen to fill the freed span (156→240 px each in the split-view frames,
+  right edge unchanged at x516 within the pane; in the centred no-match row
+  160/220→296 px each, right edge unchanged at 1070). Heights, labels,
+  chevron-in-field positions and the Sort/Collection overlay wiring are
+  preserved; no Library control points at the deleted project filter any
+  more.
+- **Inspector meta line** (1659, 3006, 3884, 4067, 7349): the
+  package/project segment is stripped — `Marketing Skills · v2.3.1` (and the
+  dated Search variant) now reads `v2.3.1` only, matching the code.
+- **Inspector footer** (3, 2876, 3741, 3929, 7210; 2750 has no inspector):
+  a filled suggested **Deploy…** button (new rects 7658/7660/7662/7664/7666
+  + labels 7659/7661/7663/7665/7667, #0073E5, radius 9, 110×36 at x584) is
+  the first footer button, in the slot the pre-Round-15 Copy-reference
+  button occupied. Reveal in Files / Starred / Archive / Remove keep the
+  584→1256 span with Deploy… included at natural widths (Reveal x706 w150,
+  Starred x868 w124, Archive x1004 w116, Remove x1132 w124; icons and
+  labels shifted with their rects).
+- **Batch bar** (3 and 7210): **Deploy to project…** (new texts 7668, 7669)
+  sits between Archive and Clear; Star all x180, Archive x262, Deploy to
+  project… x334, Clear right-anchored at x468 as after Round 15.
+- **Overlays:** `Overlay — Project dropdown` (4107) is deleted entirely —
+  all four inbound filter rects (1594, 5268, 2862, 7294) were deleted with
+  the filters, so nothing pointed at it. It was the last frame of canvas
+  row y9248, so no neighbour shifts. In `Overlay — Sort dropdown` (4116)
+  only the **Project** option row (4123) is deleted; Name/Path remain.
+  `Overlay — Collection dropdown` (4124) is unchanged.
+- **Library list frames** (4213–4570): captions strip the
+  `· Marketing Skills package` suffix, ranges unchanged
+  (`Rows 1–7 of 53`, … `Rows 50–53 of 53`).
+- **Library — Empty (2433):** body (2529) now reads `Add a project or skill
+  source in Settings and SkillManager will index its SKILL.md files.`
+  (box widened 620→740 px, recentred, still one line).
+- **Settings frames** (231, 6119, 6482, 6753): Projects subtitle
+  (7627/7631/7635/7639) now reads `Folders indexed automatically. Their
+  skills appear in the Library store.`; the Skill sources card body
+  (1869/6222/6585/6856) now reads `Folders scanned for skills without a
+  project. Their skills appear in the Library store.`
+- **New frame `Dialog — Bring to project` (7670, 900×560 at canvas
+  4060,6728 on the Edit Command row):** cloned from Dialog — Edit Package
+  (2602) so it keeps the established dialog look (#ECEAE5 frame, ghost
+  backdrop, white 480×302 dialog surface with shadow). Heading
+  `Bring to project`, skills caption `seo-audit`, `Project` label above a
+  closed dropdown showing `dotfiles` with chevron, `Copy` (selected pill) /
+  `Symlink` pills, the caption `Mode: copy files or symlink them into the
+  project. Deploy applies the choice.`, and `Deploy` (primary) / `Cancel`
+  buttons. The Copy/Symlink pills are a static exemplar with Copy selected,
+  matching the 7030 convention. Wiring: every inspector Deploy… (rect and
+  label) and both batch Deploy to project… controls navigate to 7670; the
+  dialog's project field (7675) opens `Overlay — Project select` (7436);
+  Deploy (7681) opens `Overlay — Deployed` (3485); Cancel (7679)
+  navigates back to Library (3). Snap frames and the QuickCopy Deploy
+  section are untouched.
+
+**Final verification output** (`figcraft-cli convert design/figcraft/skill-manager-ui.figcraft /tmp/opencode/doc16.json`
+then `python3 design/figcraft/audit.py /tmp/opencode/doc16.json`, exit 0):
+
+```
+pages 2 | page1 frames 144 (43 screens + 101 overlays) | labels 29
+labels 29 | label bars 29 | label/bar/frame mismatches 0
+outside frame 0
+text overlaps 0
+duplicates 0
+painted behind 0
+alignment pairs 573 | max|d| 0.5 | beyond 1px 0
+low contrast 0
+small targets 0
+dead dests 0 | wrong affordance 0 | label mismatches 0
+canvas overlaps 0
+unreachable 0 []
+interactions 821 | actions 855
+```
+
+**Exports.** After the final save: 12 frame PNGs re-exported (`library.png`,
+`library-starred.png`, `library-search.png`, `library-nomatch.png`,
+`library-compact.png`, `detail-nopreview.png`, `settings.png`,
+`settings-watching-off.png`, `settings-portal-unavailable.png`,
+`settings-source-added.png`, `library-empty.png`, plus the new
+`dialog-bring-to-project.png`) and `prototype.html` (144 frames,
+11,930,621 bytes) regenerated via `file.exportPrototypeHtml`; all 13 are
+newer than the saved file. Rendered verification of frames 3, 231, 2750,
+2876, 7210, 2433 and the new dialog confirmed the widened filter row, the
+Deploy… footer button and batch spread, the `v2.3.1`-only meta line, the
+new Settings copy and the dialog layout (project dropdown `dotfiles`,
+Copy selected, mode caption on one line).
+
+Current totals after Round 16:
+
+```
+frames 144 on page 1 (43 screens + 101 overlays) + 2 reference sheets on page 6109 | labels 29 | bars 29
+alignment pairs 573 | max|d| 0.5 | beyond 1px 0 | label/bar/frame mismatches 0
+outside 0 | painted-behind 0 | text_overlaps 0 | dups 0
+low contrast 0 | small targets 0 (24 px rule) | unreachable 0
+interactions 821 | actions 855 | dead dests 0 | wrong affordance 0 | label mismatches 0
+exports: 12 PNGs incl. dialog-bring-to-project.png + prototype.html (144 frames, 11,931,065 bytes) newer than the saved file
+```

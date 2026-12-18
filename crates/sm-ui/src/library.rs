@@ -5,8 +5,7 @@
 //! `GtkListView` (virtualised; rows show a star indicator when starred, a
 //! bold-ish name and an ellipsised path/description line; archived rows
 //! carry the `sm-archived` CSS class) beside an inspector card (name,
-//! monospace path, wrapped description, Star/Archive toggles and a
-//! "Copy reference" placeholder button).
+//! monospace path, wrapped description, Star/Archive toggles).
 //!
 //! Model approach: the component keeps the full row set
 //! (`Rc<RefCell<Vec<LibraryRow>>>`, shared with the factory bind closure)
@@ -21,10 +20,12 @@
 //! the Store-backed `store_source::StoreLibrarySource`, so the mutators
 //! are durable `UserSkillState` writes with no widget changes; tests
 //! and dev runs can inject the in-memory demo fake instead.
-//! "Copy reference" copies the selected skill's path (the Claude Code
-//! format — the format picker UI lives in QuickCopy, lane 04c) through
-//! the injected `ClipboardPort` and reports the outcome in the
-//! inspector status line.
+//! The Library is the project-agnostic skill store: rows from every
+//! project and source in one list, with no project filter or scope.
+//! Reference copying lives in QuickCopy (lane 04c), where the
+//! per-client format picker is; bringing a skill into a project
+//! (Deploy: copy or symlink its files in) lives here, via the
+//! inspector/batch Deploy actions.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashSet, VecDeque};
@@ -35,7 +36,6 @@ use gtk4::prelude::*;
 use relm4::adw::prelude::*;
 use relm4::prelude::*;
 
-use sm_core::formats::{ClientKind, format_reference};
 use sm_domain::{ClipboardPort, OpenerPort};
 
 use crate::library_model::{
@@ -46,7 +46,7 @@ use crate::library_model::{
 use crate::ui_kit::{apply_avatar, avatar_tile};
 
 /// Initialisation payload: the data source the view reads through,
-/// plus the clipboard the inspector's "Copy reference" writes to.
+/// plus the clipboard the Snap dialog writes captured images to.
 /// Production passes a Store-backed source and the Wayland clipboard.
 pub struct LibraryInit {
     pub source: Box<dyn LibrarySource>,
@@ -71,12 +71,15 @@ pub enum LibraryMsg {
     BatchStarAll,
     /// Batch bar: archive every selected skill.
     BatchArchive,
-    /// Batch bar: copy one plain-path reference per selected skill.
-    BatchCopyReferences,
+    /// Batch bar: bring every selected skill into a chosen project.
+    BatchDeploy,
     /// Batch bar: clear the whole selection.
     BatchClear,
     /// Inspector "Reveal in Files" clicked.
     RevealInFiles,
+    /// Inspector "Deploy…" clicked: open the bring-to-project dialog
+    /// for the selected skill.
+    InspectorDeploy,
     /// Density changed in Settings (compact rows on/off).
     SetCompactRows(bool),
     /// Split collapsed state changed (window narrowed/widened).
@@ -93,8 +96,6 @@ pub enum LibraryMsg {
     StarToggled(bool),
     /// Inspector Archive toggle flipped to the carried value.
     ArchiveToggled(bool),
-    /// "Copy reference" clicked — copies via the injected ClipboardPort.
-    CopyReference,
     /// Re-read rows from the source and rebuild (sent by the shell on
     /// navigating back to Library, so skills indexed while on another
     /// page — e.g. Settings add-project — appear without a restart).
@@ -108,9 +109,7 @@ pub enum LibraryMsg {
     StarredOnlyToggled(bool),
     /// "Show archived" filter toggle flipped.
     ArchivedToggled(bool),
-    /// Project filter dropdown changed (`None` = all projects).
-    ProjectFilterSelected(Option<String>),
-    /// Sort dropdown changed (index into Name/Path/Project).
+    /// Sort dropdown changed (index into Name/Path).
     SortSelected(u32),
     /// "Group by category" toggle flipped.
     GroupByToggled(bool),
@@ -122,6 +121,15 @@ pub enum LibraryMsg {
     ClearSearchFilters,
     /// Header "Snap" button clicked — opens the snap dialog.
     OpenSnapDialog,
+    /// Deploy dialog: target project dropdown changed (index into
+    /// the dialog's project options).
+    DeployProjectChanged(u32),
+    /// Deploy dialog: Copy/Symlink pill changed (`true` = symlink).
+    DeployModeChanged(bool),
+    /// Deploy dialog: "Deploy" button clicked.
+    DeployConfirmClicked,
+    /// Deploy dialog: "Cancel" button clicked.
+    DeployCancelClicked,
 }
 
 /// What the Library asks the shell to do. Forwarded in `app.rs` to a
@@ -145,8 +153,7 @@ pub struct InspectorSnapshot {
     pub archived: bool,
     pub star_label: String,
     pub archive_label: String,
-    /// Display strings for the metadata block ("—" when absent).
-    pub project: String,
+    /// Display string for the metadata block ("—" when absent).
     pub version: String,
     pub tags: String,
 }
@@ -177,21 +184,40 @@ pub fn references_text(names: &[String]) -> String {
     names.join(", ")
 }
 
+/// Inspector meta line: the skill version only (the Library store is
+/// project-agnostic — no origin project label). Empty (which hides
+/// the label) when the version is absent. Pure.
+pub fn inspector_meta_text(version: &str) -> String {
+    if version.is_empty() || version == "—" {
+        String::new()
+    } else {
+        format!("v{version}")
+    }
+}
+
+/// Status line after a Library deploy run (single or batch). Pure.
+pub fn deploy_status_text(
+    ok: usize,
+    total: usize,
+    project_name: &str,
+    first_error: Option<&str>,
+) -> String {
+    match first_error {
+        None if total == 1 => format!("Deployed to {project_name}."),
+        None => format!("Deployed {ok} skills to {project_name}."),
+        Some(error) if total == 1 => format!("Deploy failed: {error}"),
+        Some(error) => {
+            format!("Deployed {ok} of {total} skills to {project_name} — first failure: {error}")
+        }
+    }
+}
+
 /// Status line for a reveal attempt. Pure.
 pub fn reveal_status(path: &str, result: &Result<(), String>) -> String {
     match result {
         Ok(()) => format!("Revealed: {path}"),
         Err(error) => format!("Reveal failed: {error}"),
     }
-}
-
-/// Batch "Copy references" payload: one Claude-Code-format (plain
-/// path) reference per row, one per line. Pure.
-pub fn batch_references_text(rows: &[LibraryRow]) -> String {
-    rows.iter()
-        .map(|row| format_reference(&row.name, &row.path, ClientKind::ClaudeCode))
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 pub fn snapshot_for(row: Option<&LibraryRow>) -> InspectorSnapshot {
@@ -212,7 +238,6 @@ pub fn snapshot_for(row: Option<&LibraryRow>) -> InspectorSnapshot {
             } else {
                 "Archive".to_string()
             },
-            project: row.project_name.clone().unwrap_or_else(|| "—".to_string()),
             version: row.version.clone().unwrap_or_else(|| "—".to_string()),
             tags: if row.tags.is_empty() {
                 "—".to_string()
@@ -238,41 +263,6 @@ pub fn snap_save_status<E: std::fmt::Display>(
     match copied {
         Ok(()) => format!("Saved to {} and copied.", written.display()),
         Err(error) => format!("Copy failed: {error} — saved to {}", written.display()),
-    }
-}
-
-/// Copy `row`'s reference through `clipboard` and return the status
-/// line text: `Copied: <reference>` on success, `Copy failed: <error>`
-/// on failure.
-///
-/// The Library button is the quick path, so it always uses the Claude
-/// Code format (verbatim canonical path); the per-client format picker
-/// lives in QuickCopy (lane 04c). Pure apart from the injected
-/// clipboard — unit-testable with `FakeClipboard`, never touches the
-/// real clipboard in tests.
-/// Like [`copy_reference_status`], but records successful copies in
-/// the source's clipboard history (text copies only — snap image
-/// copies are never recorded). Pure apart from the injected ports.
-pub fn copy_reference_with_history(
-    row: &LibraryRow,
-    clipboard: &dyn ClipboardPort,
-    source: &dyn LibrarySource,
-) -> String {
-    let reference = format_reference(&row.name, &row.path, ClientKind::ClaudeCode);
-    match clipboard.set_text(&reference) {
-        Ok(()) => {
-            source.record_history(&reference);
-            format!("Copied: {reference}")
-        }
-        Err(error) => format!("Copy failed: {error}"),
-    }
-}
-
-pub fn copy_reference_status(row: &LibraryRow, clipboard: &dyn ClipboardPort) -> String {
-    let reference = format_reference(&row.name, &row.path, ClientKind::ClaudeCode);
-    match clipboard.set_text(&reference) {
-        Ok(()) => format!("Copied: {reference}"),
-        Err(error) => format!("Copy failed: {error}"),
     }
 }
 
@@ -527,10 +517,10 @@ pub struct Library {
     inspector_archived: bool,
     star_label: String,
     archive_label: String,
-    inspector_project: String,
     inspector_version: String,
     inspector_tags: String,
-    /// Combined "project · vX" metadata line for the inspector header.
+    /// Version-only metadata line for the inspector header (empty
+    /// hides the label).
     inspector_meta: String,
     /// "Tags: …" caption line (empty when the skill has no tags).
     inspector_tags_line: String,
@@ -575,8 +565,15 @@ pub struct Library {
     starred_toggle: gtk4::ToggleButton,
     archived_toggle: gtk4::ToggleButton,
     group_toggle: gtk4::ToggleButton,
-    project_filter_dropdown: gtk4::DropDown,
     collections_dropdown: gtk4::DropDown,
+    /// Bring-to-project dialog state: the open window plus the skill
+    /// ids, target options/index and Copy/Symlink mode it was opened
+    /// with (all edited via `Deploy*` messages).
+    deploy_window: Option<gtk4::Window>,
+    deploy_skills: Vec<String>,
+    deploy_projects: Vec<(String, String, String)>,
+    deploy_project_idx: usize,
+    deploy_symlink: bool,
     // Programmatic `#[watch] set_active` flips on the inspector toggles
     // emit `toggled` just like a user click. Queues of expected echo
     // values let `update` tell echoes (ignore) from genuine clicks
@@ -671,10 +668,9 @@ impl Library {
         self.inspector_archived = snapshot.archived;
         self.star_label = snapshot.star_label;
         self.archive_label = snapshot.archive_label;
-        self.inspector_project = snapshot.project;
         self.inspector_version = snapshot.version;
         self.inspector_tags = snapshot.tags;
-        self.inspector_meta = format!("{} · v{}", self.inspector_project, self.inspector_version);
+        self.inspector_meta = inspector_meta_text(&self.inspector_version);
         self.inspector_tags_line = if self.inspector_tags == "—" {
             String::new()
         } else {
@@ -836,6 +832,155 @@ impl Library {
     /// state (captured bytes, chosen project, status) is local to the
     /// dialog closures — the Library model only lends its snap
     /// source, clipboard, project options, and parent window.
+    /// Bring-to-project dialog: target project dropdown + Copy/Symlink
+    /// mode pills for `self.deploy_skills`. All edits route through
+    /// `Deploy*` messages; the confirm handler runs the deploys.
+    fn open_deploy_dialog(&mut self, sender: &ComponentSender<Self>) {
+        let options = self.source.project_options();
+        if options.is_empty() {
+            self.copy_status = "No project to deploy into.".to_string();
+            let _ = sender.output(LibraryOutput::Toast(self.copy_status.clone()));
+            return;
+        }
+        self.deploy_projects = options.clone();
+        self.deploy_project_idx = 0;
+        self.deploy_symlink = false;
+
+        let parent = self
+            .list_view
+            .root()
+            .and_then(|root| root.downcast::<gtk4::Window>().ok());
+
+        let window = gtk4::Window::new();
+        window.set_title(Some("Bring to project"));
+        window.set_modal(true);
+        window.set_default_size(480, 300);
+        window.add_css_class("sm-dialog-window");
+        if let Some(parent) = &parent {
+            window.set_transient_for(Some(parent));
+            window.set_destroy_with_parent(true);
+        }
+
+        let content = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+        content.add_css_class("sm-dialog-surface");
+
+        let heading = gtk4::Label::new(Some("Bring to project"));
+        heading.set_xalign(0.0);
+        heading.add_css_class("title-2");
+        content.append(&heading);
+
+        let skills_caption = if self.deploy_skills.len() == 1 {
+            self.row_by_id(&self.deploy_skills[0])
+                .map(|row| row.name)
+                .unwrap_or_else(|| self.deploy_skills[0].clone())
+        } else {
+            format!("{} skills selected", self.deploy_skills.len())
+        };
+        let skills_label = gtk4::Label::new(Some(&skills_caption));
+        skills_label.set_xalign(0.0);
+        skills_label.add_css_class("sm-page-subtitle");
+        content.append(&skills_label);
+
+        let project_caption = gtk4::Label::new(Some("Project"));
+        project_caption.set_xalign(0.0);
+        project_caption.add_css_class("sm-field-label");
+        content.append(&project_caption);
+
+        let labels: Vec<String> = options.iter().map(|(_, name, _)| name.clone()).collect();
+        let label_refs: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
+        let string_list = gtk4::StringList::new(&label_refs);
+        let dropdown = gtk4::DropDown::builder()
+            .model(&string_list)
+            .selected(0)
+            .build();
+        dropdown.update_property(&[gtk4::accessible::Property::Label("Deploy target project")]);
+        dropdown.set_tooltip_text(Some("Project to deploy into"));
+        {
+            let dropdown_sender = sender.input_sender().clone();
+            dropdown.connect_notify(Some("selected"), move |dropdown, _param| {
+                dropdown_sender.emit(LibraryMsg::DeployProjectChanged(dropdown.selected()));
+            });
+        }
+        content.append(&dropdown);
+
+        let pills_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        let copy_pill = gtk4::ToggleButton::new();
+        copy_pill.set_label("Copy");
+        copy_pill.add_css_class("sm-format-button");
+        copy_pill.add_css_class("sm-pill-selected");
+        copy_pill.set_active(true);
+        copy_pill.set_tooltip_text(Some("Deploy as a copy"));
+        {
+            let copy_sender = sender.input_sender().clone();
+            copy_pill.connect_toggled(move |btn| {
+                if btn.is_active() {
+                    btn.add_css_class("sm-pill-selected");
+                    copy_sender.emit(LibraryMsg::DeployModeChanged(false));
+                } else {
+                    btn.remove_css_class("sm-pill-selected");
+                }
+            });
+        }
+        let symlink_pill = gtk4::ToggleButton::new();
+        symlink_pill.set_label("Symlink");
+        symlink_pill.add_css_class("sm-format-button");
+        symlink_pill.set_group(Some(&copy_pill));
+        symlink_pill.set_tooltip_text(Some("Deploy as a symlink to the source"));
+        {
+            let symlink_sender = sender.input_sender().clone();
+            symlink_pill.connect_toggled(move |btn| {
+                if btn.is_active() {
+                    btn.add_css_class("sm-pill-selected");
+                    symlink_sender.emit(LibraryMsg::DeployModeChanged(true));
+                } else {
+                    btn.remove_css_class("sm-pill-selected");
+                }
+            });
+        }
+        pills_box.append(&copy_pill);
+        pills_box.append(&symlink_pill);
+        content.append(&pills_box);
+
+        let mode_caption = gtk4::Label::new(Some(
+            "Mode: copy files or symlink them into the project. Deploy applies the choice.",
+        ));
+        mode_caption.set_xalign(0.0);
+        mode_caption.set_wrap(true);
+        mode_caption.add_css_class("caption");
+        mode_caption.add_css_class("sm-page-subtitle");
+        content.append(&mode_caption);
+
+        let cancel_button = gtk4::Button::new();
+        cancel_button.set_label("Cancel");
+        cancel_button.add_css_class("sm-outline");
+        cancel_button.set_hexpand(true);
+        {
+            let cancel_sender = sender.input_sender().clone();
+            cancel_button.connect_clicked(move |_| {
+                cancel_sender.emit(LibraryMsg::DeployCancelClicked);
+            });
+        }
+        let deploy_button = gtk4::Button::new();
+        deploy_button.set_label("Deploy");
+        deploy_button.add_css_class("suggested-action");
+        deploy_button.set_hexpand(true);
+        {
+            let deploy_sender = sender.input_sender().clone();
+            deploy_button.connect_clicked(move |_| {
+                deploy_sender.emit(LibraryMsg::DeployConfirmClicked);
+            });
+        }
+        let action_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        action_row.set_margin_top(6);
+        action_row.append(&cancel_button);
+        action_row.append(&deploy_button);
+        content.append(&action_row);
+
+        window.set_child(Some(&content));
+        self.deploy_window = Some(window.clone());
+        window.present();
+    }
+
     fn open_snap_dialog(&self, sender: &ComponentSender<Self>) {
         let output_sender = sender.output_sender().clone();
         fn set_status(label: &gtk4::Label, text: &str) {
@@ -2016,8 +2161,6 @@ impl SimpleComponent for Library {
                     set_spacing: 8,
 
                     #[local_ref]
-                    project_filter_dropdown -> gtk::DropDown {},
-                    #[local_ref]
                     sort_dropdown -> gtk::DropDown {},
                     #[local_ref]
                     collections_dropdown -> gtk::DropDown {},
@@ -2078,11 +2221,11 @@ impl SimpleComponent for Library {
                         },
                     },
                     gtk::Button {
-                        set_label: "Copy references",
+                        set_label: "Deploy to project…",
                         add_css_class: "flat",
-                        set_tooltip_text: Some("Copy one reference per selected skill, one per line"),
+                        set_tooltip_text: Some("Bring the selected skills into a project"),
                         connect_clicked[sender] => move |_| {
-                            sender.input(LibraryMsg::BatchCopyReferences);
+                            sender.input(LibraryMsg::BatchDeploy);
                         },
                     },
                     gtk::Button {
@@ -2118,7 +2261,7 @@ impl SimpleComponent for Library {
                             add_css_class: "title-2",
                         },
                         gtk::Label {
-                            set_label: "Add a project in Settings and SkillManager will index its SKILL.md files.",
+                            set_label: "Add a project or skill source in Settings and SkillManager will index its SKILL.md files.",
                             set_halign: gtk::Align::Center,
                             set_wrap: true,
                             add_css_class: "sm-page-subtitle",
@@ -2127,7 +2270,7 @@ impl SimpleComponent for Library {
                             set_label: "Open Settings",
                             set_halign: gtk::Align::Center,
                             add_css_class: "suggested-action",
-                            set_tooltip_text: Some("Open Settings to add a project"),
+                            set_tooltip_text: Some("Open Settings to add a project or skill source"),
                             connect_clicked[sender] => move |_| {
                                 sender.input(LibraryMsg::GoToSettingsClicked);
                             },
@@ -2289,6 +2432,8 @@ impl SimpleComponent for Library {
                                     gtk::Label {
                                         #[watch]
                                         set_label: &model.inspector_meta,
+                                        #[watch]
+                                        set_visible: !model.inspector_meta.is_empty(),
                                         set_xalign: 0.0,
                                         set_ellipsize: gtk::pango::EllipsizeMode::End,
                                         add_css_class: "caption",
@@ -2413,11 +2558,11 @@ impl SimpleComponent for Library {
                                 set_homogeneous: false,
 
                                 gtk::Button {
-                                    set_label: "Copy reference",
+                                    set_label: "Deploy…",
                                     add_css_class: "suggested-action",
-                                    set_tooltip_text: Some("Copy a reference to this skill"),
+                                    set_tooltip_text: Some("Bring this skill into a project"),
                                     connect_clicked[sender] => move |_| {
-                                        sender.input(LibraryMsg::CopyReference);
+                                        sender.input(LibraryMsg::InspectorDeploy);
                                     },
                                 },
                                 gtk::Button {
@@ -2562,34 +2707,8 @@ impl SimpleComponent for Library {
             });
             button
         };
-        let project_filter_dropdown_widget = {
-            let options = init.source.project_options();
-            let mut labels = vec!["All projects".to_string()];
-            labels.extend(options.iter().map(|(_, name, _)| name.clone()));
-            let label_refs: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
-            let string_list = gtk4::StringList::new(&label_refs);
-            let dropdown = gtk4::DropDown::builder()
-                .model(&string_list)
-                .selected(0)
-                .build();
-            let dropdown_options = options.clone();
-            let dropdown_sender = sender.input_sender().clone();
-            dropdown.connect_notify(Some("selected"), move |dropdown, _param| {
-                let index = dropdown.selected() as usize;
-                let selected = if index == 0 {
-                    None
-                } else {
-                    dropdown_options.get(index - 1).map(|(id, _, _)| id.clone())
-                };
-                dropdown_sender.emit(LibraryMsg::ProjectFilterSelected(selected));
-            });
-            dropdown.set_size_request(105, -1);
-            dropdown.update_property(&[gtk4::accessible::Property::Label("Project filter")]);
-            dropdown.set_tooltip_text(Some("Filter by project"));
-            dropdown
-        };
         let sort_dropdown_widget = {
-            let string_list = gtk4::StringList::new(&["Name", "Path", "Project"]);
+            let string_list = gtk4::StringList::new(&["Name", "Path"]);
             let dropdown = gtk4::DropDown::builder()
                 .model(&string_list)
                 .selected(0)
@@ -2670,7 +2789,7 @@ impl SimpleComponent for Library {
         annotation_entry_widget.set_tooltip_text(Some("Annotation text for the selected skill"));
         let initial_selected_ids: Vec<String> = selected_id.iter().cloned().collect();
         let initial_batch_text = batch_count_text(initial_selected_ids.len());
-        let initial_meta = format!("{} · v{}", snapshot.project, snapshot.version);
+        let initial_meta = inspector_meta_text(&snapshot.version);
         let initial_tags_line = if snapshot.tags == "—" {
             String::new()
         } else {
@@ -2703,7 +2822,6 @@ impl SimpleComponent for Library {
             inspector_archived: snapshot.archived,
             star_label: snapshot.star_label,
             archive_label: snapshot.archive_label,
-            inspector_project: snapshot.project,
             inspector_version: snapshot.version,
             inspector_tags: snapshot.tags,
             inspector_meta: initial_meta,
@@ -2734,8 +2852,12 @@ impl SimpleComponent for Library {
             starred_toggle: starred_toggle_widget.clone(),
             archived_toggle: archived_toggle_widget.clone(),
             group_toggle: group_toggle_widget.clone(),
-            project_filter_dropdown: project_filter_dropdown_widget.clone(),
             collections_dropdown: collections_dropdown_widget.clone(),
+            deploy_window: None,
+            deploy_skills: Vec::new(),
+            deploy_projects: Vec::new(),
+            deploy_project_idx: 0,
+            deploy_symlink: false,
             expected_star_echoes: VecDeque::new(),
             expected_archive_echoes: VecDeque::new(),
         };
@@ -2807,7 +2929,6 @@ impl SimpleComponent for Library {
         let collections_dropdown = &collections_dropdown_widget;
         let starred_toggle = &starred_toggle_widget;
         let archived_toggle = &archived_toggle_widget;
-        let project_filter_dropdown = &project_filter_dropdown_widget;
         let sort_dropdown = &sort_dropdown_widget;
         let group_toggle = &group_toggle_widget;
         let widgets = view_output!();
@@ -2930,22 +3051,6 @@ impl SimpleComponent for Library {
                 self.sync_inspector(true);
                 let _ = sender.output(LibraryOutput::Toast(self.copy_status.clone()));
             }
-            LibraryMsg::BatchCopyReferences => {
-                let rows = self.batch_rows();
-                if rows.is_empty() {
-                    self.copy_status = "No skills selected.".to_string();
-                } else {
-                    let text = batch_references_text(&rows);
-                    self.copy_status = match self.clipboard.set_text(&text) {
-                        Ok(()) => {
-                            self.source.record_history(&text);
-                            format!("Copied {} references.", rows.len())
-                        }
-                        Err(error) => format!("Copy failed: {error}"),
-                    };
-                }
-                let _ = sender.output(LibraryOutput::Toast(self.copy_status.clone()));
-            }
             LibraryMsg::BatchClear => {
                 self.selection.unselect_all();
                 self.selected_ids.clear();
@@ -3018,13 +3123,6 @@ impl SimpleComponent for Library {
             }
             LibraryMsg::StarToggled(starred) => self.set_starred(starred),
             LibraryMsg::ArchiveToggled(archived) => self.set_archived(archived),
-            LibraryMsg::CopyReference => {
-                if let Some(row) = self.selected_row() {
-                    self.copy_status =
-                        copy_reference_with_history(&row, &*self.clipboard, &*self.source);
-                    let _ = sender.output(LibraryOutput::Toast(self.copy_status.clone()));
-                }
-            }
             LibraryMsg::GoToSettingsClicked => {
                 let _ = sender.output(LibraryOutput::GoToSettings);
             }
@@ -3043,12 +3141,6 @@ impl SimpleComponent for Library {
             }
             LibraryMsg::ArchivedToggled(enabled) => {
                 self.filter.show_archived = enabled;
-                self.copy_status.clear();
-                self.rebuild_store();
-                self.sync_inspector(true);
-            }
-            LibraryMsg::ProjectFilterSelected(project_id) => {
-                self.filter.project_filter = project_id;
                 self.copy_status.clear();
                 self.rebuild_store();
                 self.sync_inspector(true);
@@ -3083,7 +3175,6 @@ impl SimpleComponent for Library {
                 self.starred_toggle.set_active(false);
                 self.archived_toggle.set_active(false);
                 self.group_toggle.set_active(false);
-                self.project_filter_dropdown.set_selected(0);
                 if self.collections_dropdown.selected() != 0 {
                     self.collections_dropdown.set_selected(0);
                 }
@@ -3091,12 +3182,67 @@ impl SimpleComponent for Library {
                 self.query.clear();
                 self.filter.starred_only = false;
                 self.filter.show_archived = false;
-                self.filter.project_filter = None;
                 self.filter.group_by_category = false;
                 self.copy_status.clear();
                 self.refresh_rows();
                 self.rebuild_store();
                 self.sync_inspector(true);
+            }
+            LibraryMsg::InspectorDeploy => {
+                if let Some(id) = self.selected_id.clone() {
+                    self.deploy_skills = vec![id];
+                    self.open_deploy_dialog(&sender);
+                }
+            }
+            LibraryMsg::BatchDeploy => {
+                if self.selected_ids.is_empty() {
+                    self.copy_status = "No skills selected.".to_string();
+                    let _ = sender.output(LibraryOutput::Toast(self.copy_status.clone()));
+                } else {
+                    self.deploy_skills = self.selected_ids.clone();
+                    self.open_deploy_dialog(&sender);
+                }
+            }
+            LibraryMsg::DeployProjectChanged(index) => {
+                self.deploy_project_idx = index as usize;
+            }
+            LibraryMsg::DeployModeChanged(symlink) => {
+                self.deploy_symlink = symlink;
+            }
+            LibraryMsg::DeployCancelClicked => {
+                if let Some(window) = self.deploy_window.take() {
+                    window.close();
+                }
+                self.deploy_skills.clear();
+            }
+            LibraryMsg::DeployConfirmClicked => {
+                if let Some(window) = self.deploy_window.take() {
+                    window.close();
+                }
+                let skills = std::mem::take(&mut self.deploy_skills);
+                if let Some((project_id, project_name, _)) =
+                    self.deploy_projects.get(self.deploy_project_idx).cloned()
+                {
+                    let symlink = self.deploy_symlink;
+                    let mut ok = 0_usize;
+                    let mut first_error: Option<String> = None;
+                    for skill_id in &skills {
+                        match self.source.deploy(skill_id, &project_id, symlink) {
+                            Ok(_) => ok += 1,
+                            Err(error) => {
+                                if first_error.is_none() {
+                                    first_error = Some(error);
+                                }
+                            }
+                        }
+                    }
+                    self.copy_status =
+                        deploy_status_text(ok, skills.len(), &project_name, first_error.as_deref());
+                    let _ = sender.output(LibraryOutput::Toast(self.copy_status.clone()));
+                    self.refresh_rows();
+                    self.rebuild_store();
+                    self.sync_inspector(true);
+                }
             }
             LibraryMsg::OpenSnapDialog => self.open_snap_dialog(&sender),
             LibraryMsg::Refresh => {
@@ -3141,9 +3287,9 @@ mod tests {
         assert_eq!(snap.star_label, "Starred");
         assert_eq!(snap.archive_label, "Archive");
         assert!(snap.starred && !snap.archived);
-        // Metadata display strings.
-        assert_eq!(snap.project, "dotfiles");
+        // Metadata display strings (version only — no project label).
         assert_eq!(snap.version, "1.2.0");
+        assert_eq!(inspector_meta_text(&snap.version), "v1.2.0");
         assert_eq!(snap.tags, "pdf, docs");
 
         let snap = snapshot_for(Some(&row(false, true)));
@@ -3166,8 +3312,8 @@ mod tests {
             None,
         );
         let snap = snapshot_for(Some(&bare));
-        assert_eq!(snap.project, "—");
         assert_eq!(snap.version, "—");
+        assert_eq!(inspector_meta_text(&snap.version), "");
         assert_eq!(snap.tags, "—");
     }
 
@@ -3230,20 +3376,6 @@ mod tests {
     }
 
     #[test]
-    fn copy_reference_copies_path_and_reports_success() {
-        // FakeClipboard only — the real clipboard is never touched in tests.
-        let clipboard = crate::library_model::FakeClipboard::new();
-        let status = copy_reference_status(&row(false, false), &clipboard);
-        // Claude Code format = canonical path verbatim (quick path; the
-        // format picker lives in QuickCopy).
-        assert_eq!(status, "Copied: ~/.agents/skills/pdf-processing/SKILL.md");
-        assert_eq!(
-            clipboard.texts(),
-            ["~/.agents/skills/pdf-processing/SKILL.md".to_string()]
-        );
-    }
-
-    #[test]
     fn snap_save_status_prefers_the_failing_action() {
         let path = std::path::Path::new("/tmp/snap.png");
         assert_eq!(
@@ -3257,12 +3389,30 @@ mod tests {
     }
 
     #[test]
-    fn copy_reference_reports_clipboard_failure() {
-        let clipboard = crate::library_model::FakeClipboard::failing("wl-copy exited 1");
-        let status = copy_reference_status(&row(false, false), &clipboard);
-        assert!(status.starts_with("Copy failed: "), "status was: {status}");
-        assert!(status.contains("wl-copy exited 1"), "status was: {status}");
-        assert!(clipboard.texts().is_empty());
+    fn inspector_meta_is_version_only_and_hides_when_absent() {
+        assert_eq!(inspector_meta_text("1.2.0"), "v1.2.0");
+        assert_eq!(inspector_meta_text("—"), "");
+        assert_eq!(inspector_meta_text(""), "");
+    }
+
+    #[test]
+    fn deploy_status_text_covers_single_batch_and_failures() {
+        assert_eq!(
+            deploy_status_text(1, 1, "dotfiles", None),
+            "Deployed to dotfiles."
+        );
+        assert_eq!(
+            deploy_status_text(3, 3, "dotfiles", None),
+            "Deployed 3 skills to dotfiles."
+        );
+        assert_eq!(
+            deploy_status_text(0, 1, "dotfiles", Some("destination exists")),
+            "Deploy failed: destination exists"
+        );
+        assert_eq!(
+            deploy_status_text(2, 3, "dotfiles", Some("boom")),
+            "Deployed 2 of 3 skills to dotfiles — first failure: boom"
+        );
     }
 
     #[test]
@@ -3369,14 +3519,6 @@ mod tests {
             reveal_status("/x", &Err("nope".to_string())),
             "Reveal failed: nope"
         );
-    }
-
-    #[test]
-    fn batch_references_text_one_plain_path_per_line() {
-        let rows = vec![skill("a"), skill("b")];
-        // ClaudeCode format = canonical path verbatim, one per line.
-        assert_eq!(batch_references_text(&rows), "/x\n/x");
-        assert_eq!(batch_references_text(&[]), "");
     }
 
     #[test]

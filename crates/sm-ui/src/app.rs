@@ -414,8 +414,8 @@ impl App {
     }
 
     /// Single page-switch path (header pills, shortcuts, outputs):
-    /// stack + header-pills sync + last-page persistence + Library
-    /// refresh-on-navigate.
+    /// stack + header-pills sync + last-page persistence +
+    /// refresh-on-navigate for the source-backed pages.
     fn select_page(&mut self, page: Page) {
         let changed = self.page != page;
         self.page = page;
@@ -446,6 +446,18 @@ impl App {
             self.library
                 .sender()
                 .emit(crate::library::LibraryMsg::Refresh);
+        }
+        if page == Page::QuickCopy {
+            // Same refresh-on-navigate as Library: projects/skills/
+            // commands indexed while elsewhere must show up here.
+            self.quick_copy
+                .sender()
+                .emit(crate::quick_copy::QuickCopyMsg::Refresh);
+        }
+        if page == Page::Updates {
+            self.updates
+                .sender()
+                .emit(crate::updates::UpdatesMsg::Refresh);
         }
     }
 }

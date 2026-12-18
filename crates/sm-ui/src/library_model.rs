@@ -28,7 +28,8 @@ pub struct LibraryRow {
     pub path: String,
     pub starred: bool,
     pub archived: bool,
-    /// Owning project display name (inspector metadata), if any.
+    /// Origin project display name (indexing provenance, not a Library
+    /// browsing dimension), if any.
     pub project_name: Option<String>,
     /// Skill version from frontmatter, if declared.
     pub version: Option<String>,
@@ -36,7 +37,9 @@ pub struct LibraryRow {
     pub tags: Vec<String>,
     /// Frontmatter `category:` (empty = uncategorised).
     pub category: String,
-    /// Owning project id (string form), if any — the project filter key.
+    /// Origin project id (string form), if any — indexing provenance
+    /// only (the Library store is project-agnostic; this is not a
+    /// filter key).
     pub project_id: Option<String>,
 }
 
@@ -154,9 +157,12 @@ pub trait LibrarySource {
     /// [`annotation_texts`]). Out-of-range indexes are an error.
     fn remove_annotation(&mut self, id: &str, index: usize) -> Result<(), String>;
 
-    /// Record a successful text copy in the clipboard history
-    /// (best-effort; failures are swallowed by implementations).
-    fn record_history(&self, text: &str);
+    /// Bring one store skill into a project (copy its files in, or
+    /// symlink them in when `symlink`). Returns the destination path
+    /// display string. Projects are destinations only — the Library
+    /// inventory itself stays project-agnostic.
+    fn deploy(&mut self, skill_id: &str, project_id: &str, symlink: bool)
+    -> Result<String, String>;
 }
 
 /// Inspector preview: strip leading YAML frontmatter (`---` fences)
@@ -214,15 +220,12 @@ pub enum SortMode {
     #[default]
     Name,
     Path,
-    Project,
 }
 
-/// Map a sort dropdown index (0=Name, 1=Path, 2=Project) to a mode.
-/// Pure.
+/// Map a sort dropdown index (0=Name, 1=Path) to a mode. Pure.
 pub fn sort_mode_from_index(index: u32) -> SortMode {
     match index {
         1 => SortMode::Path,
-        2 => SortMode::Project,
         _ => SortMode::Name,
     }
 }
@@ -235,14 +238,13 @@ pub struct LibraryFilterState {
     /// Archived rows hidden unless true (the P2 behavior change:
     /// previously archived rows showed dimmed; now opt-in shown).
     pub show_archived: bool,
-    pub project_filter: Option<String>,
     pub sort_mode: SortMode,
     pub group_by_category: bool,
 }
 
 /// Apply query + filter state to rows: case-insensitive substring
 /// search (same semantics as [`filter_rows`]), then starred /
-/// archived / project filters, then the requested sort. Pure —
+/// archived filters, then the requested sort. Pure —
 /// the view layer adds category header rows on top when grouping
 /// (see [`grouped_rows`]).
 pub fn apply_library_filters(
@@ -261,12 +263,6 @@ pub fn apply_library_filters(
         })
         .filter(|row| !filters.starred_only || row.starred)
         .filter(|row| filters.show_archived || !row.archived)
-        .filter(|row| {
-            filters
-                .project_filter
-                .as_ref()
-                .is_none_or(|pid| row.project_id.as_deref() == Some(pid.as_str()))
-        })
         .cloned()
         .collect();
     match filters.sort_mode {
@@ -277,14 +273,6 @@ pub fn apply_library_filters(
                 .then_with(|| a.path.cmp(&b.path))
         }),
         SortMode::Path => out.sort_by(|a, b| a.path.cmp(&b.path)),
-        SortMode::Project => out.sort_by(|a, b| {
-            a.project_name
-                .as_deref()
-                .unwrap_or("")
-                .to_lowercase()
-                .cmp(&b.project_name.as_deref().unwrap_or("").to_lowercase())
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-        }),
     }
     out
 }
@@ -399,8 +387,9 @@ pub struct InMemoryLibrarySource {
     collection_filter: Option<String>,
     /// Display-text annotations by row id (demo/test affordance).
     annotations: std::collections::BTreeMap<String, Vec<String>>,
-    /// Texts passed to `record_history`, in order (test affordance).
-    recorded_copies: Mutex<Vec<String>>,
+    /// `(skill_id, project_id, symlink)` deploy calls, in order
+    /// (test affordance).
+    deploys: Mutex<Vec<(String, String, bool)>>,
 }
 
 impl InMemoryLibrarySource {
@@ -413,21 +402,18 @@ impl InMemoryLibrarySource {
             collection_project_names: std::collections::BTreeMap::new(),
             collection_filter: None,
             annotations: std::collections::BTreeMap::new(),
-            recorded_copies: Mutex::new(Vec::new()),
+            deploys: Mutex::new(Vec::new()),
         }
+    }
+
+    /// Every deploy call recorded by the fake, in order.
+    pub fn deployed(&self) -> Vec<(String, String, bool)> {
+        self.deploys.lock().expect("deploys mutex poisoned").clone()
     }
 
     /// Seed display annotations for `id` (test/dev affordance).
     pub fn set_annotations_for(&mut self, id: &str, texts: Vec<String>) {
         self.annotations.insert(id.to_string(), texts);
-    }
-
-    /// Every text recorded via `record_history`, in order.
-    pub fn recorded_copies(&self) -> Vec<String> {
-        self.recorded_copies
-            .lock()
-            .expect("recorded copies mutex poisoned")
-            .clone()
     }
 
     /// Seed the reference list returned for `id` (test/dev affordance).
@@ -562,11 +548,21 @@ impl LibrarySource for InMemoryLibrarySource {
         Ok(())
     }
 
-    fn record_history(&self, text: &str) {
-        self.recorded_copies
-            .lock()
-            .expect("recorded copies mutex poisoned")
-            .push(text.to_string());
+    fn deploy(
+        &mut self,
+        skill_id: &str,
+        project_id: &str,
+        symlink: bool,
+    ) -> Result<String, String> {
+        if !self.rows.iter().any(|row| row.id == skill_id) {
+            return Err(format!("skill not found: {skill_id}"));
+        }
+        self.deploys.lock().expect("deploys mutex poisoned").push((
+            skill_id.to_string(),
+            project_id.to_string(),
+            symlink,
+        ));
+        Ok(format!("/demo/{project_id}/.agents/skills/{skill_id}"))
     }
 }
 
@@ -1508,7 +1504,7 @@ mod tests {
     }
 
     #[test]
-    fn apply_filters_starred_project_and_archived_toggle() {
+    fn apply_filters_starred_and_archived_toggle() {
         let rows = filter_fixture();
         let starred = LibraryFilterState {
             starred_only: true,
@@ -1518,16 +1514,6 @@ mod tests {
         assert_eq!(
             names(&apply_library_filters(&rows, "", &starred)),
             ["alpha", "delta"]
-        );
-
-        let by_project = LibraryFilterState {
-            show_archived: true,
-            project_filter: Some("p1".to_string()),
-            ..Default::default()
-        };
-        assert_eq!(
-            names(&apply_library_filters(&rows, "", &by_project)),
-            ["alpha", "gamma"]
         );
 
         let archived_shown = LibraryFilterState {
@@ -1564,19 +1550,9 @@ mod tests {
             "path order: /alpha/... /mid/delta /mid/gamma /zeta/..."
         );
 
-        let by_project = LibraryFilterState {
-            sort_mode: SortMode::Project,
-            ..all.clone()
-        };
-        assert_eq!(
-            names(&apply_library_filters(&rows, "", &by_project)),
-            ["delta", "alpha", "gamma", "beta"],
-            "no-project first, then project name (dotfiles: alpha,gamma), then monorepo"
-        );
-
         assert_eq!(sort_mode_from_index(0), SortMode::Name);
         assert_eq!(sort_mode_from_index(1), SortMode::Path);
-        assert_eq!(sort_mode_from_index(2), SortMode::Project);
+        assert_eq!(sort_mode_from_index(2), SortMode::Name);
         assert_eq!(sort_mode_from_index(99), SortMode::Name);
     }
 
@@ -1801,7 +1777,7 @@ mod tests {
     }
 
     #[test]
-    fn fake_annotations_and_record_history() {
+    fn fake_annotations() {
         let mut source = InMemoryLibrarySource::demo();
         assert_eq!(
             source.annotations_for("pdf-processing"),
@@ -1816,9 +1792,25 @@ mod tests {
         source.remove_annotation("pdf-processing", 0).unwrap();
         assert_eq!(source.annotations_for("pdf-processing"), ["Second note"]);
         assert!(source.remove_annotation("pdf-processing", 5).is_err());
+    }
 
-        source.record_history("/copied/path");
-        assert_eq!(source.recorded_copies(), ["/copied/path".to_string()]);
+    #[test]
+    fn fake_deploy_records_calls_and_rejects_unknown_skill() {
+        let mut source = InMemoryLibrarySource::demo();
+        let dest = source
+            .deploy("pdf-processing", "demo-dotfiles", true)
+            .unwrap();
+        assert_eq!(dest, "/demo/demo-dotfiles/.agents/skills/pdf-processing");
+        assert_eq!(
+            source.deployed(),
+            [(
+                "pdf-processing".to_string(),
+                "demo-dotfiles".to_string(),
+                true
+            )]
+        );
+        assert!(source.deploy("no-such", "demo-dotfiles", false).is_err());
+        assert_eq!(source.deployed().len(), 1, "failed deploy records nothing");
     }
 
     #[test]

@@ -43,18 +43,28 @@ unit-tested.
 
 - **Shell** (`app.rs`): 1280×800 default window, brand block, pill navigation
   with selected state, persistent watching-off banner, toast overlay.
-- **Library** (`library.rs`): adaptive `AdwNavigationSplitView`; search and
-  filter pills; virtualised avatar rows with star/archived state; grouped
-  headers; multi-select batch bar; inspector with metadata, rendered Contents,
-  references, annotations and skill actions. Empty inventory expands to a
-  full-pane first-run state; a no-match state offers **Clear search & filters**
-  (resets query, toggles and project/collection filters).
+  Navigating to Library, QuickCopy or Updates re-reads their source-backed
+  inventory (refresh-on-navigate), so changes made on another page appear
+  without a restart.
+- **Library** (`library.rs`): adaptive `AdwNavigationSplitView`; the
+  project-agnostic skill store — search and filter pills (starred/archived/
+  group-by-category, sort by name/path, collections), virtualised avatar
+  rows with star/archived state, grouped headers, multi-select batch bar,
+  and an inspector with metadata, rendered Contents, references,
+  annotations and skill actions. Bringing a skill into a project lives
+  here as **Deploy** (inspector/batch dialog: target project + Copy/Symlink
+  mode, reusing the QuickCopy deploy path), restoring the legacy
+  copy-to-project flow. Empty inventory expands to a full-pane first-run
+  state; a no-match state offers **Clear search & filters** (resets query,
+  toggles and the collection filter).
 - **QuickCopy** (`quick_copy.rs`): skill cards with selected accent, client
   format pills, command chips, deploy controls, status panel and clipboard
   history.
 - **Settings** (`settings.rs`): two-column cards for Projects/Skill sources and
-  Collections/Appearance, a full-width Keyboard Shortcuts card, and Project
-  Tasks + Diagnostics below.
+  Collections/Appearance/Library, a full-width Keyboard Shortcuts card, and
+  Project Tasks + Diagnostics below. Reference copying lives only in
+  QuickCopy (where the per-client format picker is); the Library inspector
+  and batch bar have no copy buttons.
 - **Updates** (`updates.rs`): hero version card, package cards with inline
   errors/updates, catalog cards, notification dots and icon actions.
 - **Dialogs** (`library.rs`, `quick_copy.rs`, `updates.rs`): opaque card
@@ -63,8 +73,9 @@ unit-tested.
 
 ### Theming and accessibility
 
-Appearance settings select System/Light/Dark, accent colour, font and compact
-rows. Compact mode adds `sm-compact` to the library list. Controls use native
+Appearance settings select System/Light/Dark, accent colour and font; the
+Library card holds the compact-rows density switch (compact mode adds
+`sm-compact` to the library list). Controls use native
 GTK roles and accessible names; icon-only buttons carry tooltips and
 accessible labels. Decorative images are marked as presentation.
 

@@ -308,11 +308,43 @@ impl LibrarySource for StoreLibrarySource {
             .map_err(|e| e.to_string())
     }
 
-    fn record_history(&self, text: &str) {
-        // Best-effort (the copy already succeeded); the repo ignores
-        // empty text and prunes to the newest 50.
-        let _ = self.store.record_clipboard(text);
+    fn deploy(
+        &mut self,
+        skill_id: &str,
+        project_id: &str,
+        symlink: bool,
+    ) -> Result<String, String> {
+        deploy_skill_into(&self.store, skill_id, project_id, symlink)
     }
+}
+
+/// Bring one store skill into a project (copy its files in, or symlink
+/// them in): shared by the Library and QuickCopy sources. Returns the
+/// destination path display string.
+fn deploy_skill_into(
+    store: &sm_store::Store,
+    skill_id: &str,
+    project_id: &str,
+    symlink: bool,
+) -> Result<String, String> {
+    let skill_id = parse_skill_id(skill_id)?;
+    let project_id = parse_project_id(project_id)?;
+    let meta = store.skill(skill_id).map_err(|e| e.to_string())?;
+    let project = store.project(project_id).map_err(|e| e.to_string())?;
+    let source_dir = meta.canonical_path.parent().ok_or_else(|| {
+        format!(
+            "skill has no source directory: {}",
+            meta.canonical_path.display()
+        )
+    })?;
+    let mode = if symlink {
+        sm_core::copier::CopyMode::Symlink
+    } else {
+        sm_core::copier::CopyMode::Copy
+    };
+    let dest = sm_core::copier::deploy_skill(source_dir, &project.path, mode)
+        .map_err(|e| e.to_string())?;
+    Ok(dest.display().to_string())
 }
 
 /// Pure mapping: domain projects -> QuickCopy dropdown rows, sorted
@@ -446,24 +478,7 @@ impl QuickCopySource for StoreQuickCopySource {
         project_id: &str,
         symlink: bool,
     ) -> Result<String, String> {
-        let skill_id = parse_skill_id(skill_id)?;
-        let project_id = parse_project_id(project_id)?;
-        let meta = self.store.skill(skill_id).map_err(|e| e.to_string())?;
-        let project = self.store.project(project_id).map_err(|e| e.to_string())?;
-        let source_dir = meta.canonical_path.parent().ok_or_else(|| {
-            format!(
-                "skill has no source directory: {}",
-                meta.canonical_path.display()
-            )
-        })?;
-        let mode = if symlink {
-            sm_core::copier::CopyMode::Symlink
-        } else {
-            sm_core::copier::CopyMode::Copy
-        };
-        let dest = sm_core::copier::deploy_skill(source_dir, &project.path, mode)
-            .map_err(|e| e.to_string())?;
-        Ok(dest.display().to_string())
+        deploy_skill_into(&self.store, skill_id, project_id, symlink)
     }
 
     fn check_sync(&self, skill_id: &str, project_id: &str) -> Result<String, String> {
@@ -1182,6 +1197,17 @@ fn parse_package_id(id: &str) -> Result<PackageId, String> {
         .map_err(|_| format!("invalid package id: {id}"))
 }
 
+/// On-disk folder name for a package under `dest_root`: the sanitized
+/// display name for git packages, `<owner>-<repo>` sanitized for npx
+/// packages (mirroring `install_npx`). Pure.
+fn package_folder_name(package: &Package) -> Result<String, String> {
+    let raw = match package.source_url.strip_prefix("npx:") {
+        Some(spec) => spec.replace('/', "-"),
+        None => package.name.clone(),
+    };
+    sm_core::packages::sanitize_package_name(&raw).map_err(|e| short_error(&e.to_string()))
+}
+
 /// Pure mapping: domain packages + per-package skill counts ->
 /// display rows, sorted by name (id tiebreak).
 pub fn package_rows(
@@ -1478,8 +1504,22 @@ impl PackagesSource for StorePackagesSource {
 
     fn remove(&mut self, id: &str) -> Result<(), String> {
         let package_id = parse_package_id(id)?;
-        // Row (and links) only: cloned files stay on disk for now.
-        // TODO(integrator/packaging): reclaim dest_root/<name> here.
+        let package = self
+            .store
+            .list_packages()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .find(|p| p.id == package_id)
+            .ok_or_else(|| format!("package not found: {id}"))?;
+        // Reclaim the cloned folder first (disk-first, like the
+        // rename path): a removal failure leaves the row untouched so
+        // the user can retry. The sanitized folder name can never
+        // escape dest_root (separators become `_`, `.`/`..` rejected).
+        let folder = package_folder_name(&package)?;
+        let dest = self.dest_root.join(folder);
+        if dest.exists() {
+            std::fs::remove_dir_all(&dest).map_err(|e| short_error(&e.to_string()))?;
+        }
         self.store
             .delete_package(package_id)
             .map_err(|e| e.to_string())
@@ -2800,6 +2840,17 @@ mod tests {
             "Up to date."
         );
 
+        // The Library source deploys through the same helper.
+        std::fs::remove_dir_all(&dest).unwrap();
+        let mut library = StoreLibrarySource::new(store.clone());
+        let lib_dest = library
+            .deploy(&skill_id.to_string(), &project.id.to_string(), true)
+            .unwrap();
+        assert!(
+            Path::new(&lib_dest).join("SKILL.md").exists(),
+            "library-deployed dest: {lib_dest}"
+        );
+
         // Second deploy refuses (destination exists); bad ids error.
         assert!(
             source
@@ -2984,6 +3035,36 @@ mod tests {
         assert!(error.contains("already installed"), "error was: {error}");
         assert!(error.chars().count() < 110, "error was: {error}");
         assert_eq!(git.clone_count(), 0);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn store_package_remove_reclaims_cloned_folder() {
+        let (root, dest_root) = orphan_dest_root(&[("seo-skill", "seo-skill")]);
+        let dest = dest_root.join("Marketing_Skills");
+        assert!(dest.is_dir());
+        let store = Arc::new(sm_store::Store::open_in_memory().unwrap());
+        let git = Arc::new(FakeGitPort::new(Some("def5678".to_string())));
+        let mut source = StorePackagesSource::new(
+            store.clone(),
+            git.clone(),
+            dest_root.clone(),
+            Arc::new(FakeProcessPort::new()),
+        );
+        source
+            .install(
+                "https://github.com/coreyhaines31/marketingskills.git",
+                Some("Marketing Skills"),
+            )
+            .unwrap();
+        let id = source.packages()[0].id.clone();
+
+        source.remove(&id).unwrap();
+        assert!(!dest.exists(), "cloned folder reclaimed on remove");
+        assert!(source.packages().is_empty(), "row deleted on remove");
+        // Second remove: not found, and it must not error the folder away.
+        assert!(source.remove(&id).is_err());
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -3341,22 +3422,18 @@ mod tests {
             clipboard.clone(),
             Arc::new(FakeGitPort::new(None)),
         );
-        let library = StoreLibrarySource::new(store.clone());
-
         assert!(quick.history(10).is_empty());
         quick.copy("/first/path").unwrap();
         quick.copy("").unwrap(); // empty copy records nothing (repo rules)
-        library.record_history("/library/path");
         assert_eq!(
             clipboard.texts(),
             ["/first/path".to_string(), "".to_string()]
         );
 
         let history = quick.history(10);
-        assert_eq!(history.len(), 2);
-        assert_eq!(history[0].text, "/library/path", "newest first");
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].text, "/first/path", "newest first");
         assert!(history[0].created_at > 0);
-        assert_eq!(history[1].text, "/first/path");
 
         // Re-copy via history refreshes recency.
         quick.copy_history_text("/first/path").unwrap();
@@ -3370,8 +3447,8 @@ mod tests {
         );
         let mut failing = failing;
         assert!(failing.copy("/never").is_err());
-        // 3 rows: /first, /library/path, /first again (re-copy records anew).
-        assert_eq!(quick.history(10).len(), 3);
+        // 2 rows: /first, /first again (re-copy records anew).
+        assert_eq!(quick.history(10).len(), 2);
 
         quick.clear_history();
         assert!(quick.history(10).is_empty());
