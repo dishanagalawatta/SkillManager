@@ -1620,3 +1620,53 @@ interactions 797 | actions 831 | dead dests 0 | wrong affordance 0 | label misma
 exports: 10 PNGs re-exported + dialog-remove-project.png (new) + flattened 144-frame prototype.html (11,900,358 bytes)
 official file md5 9eb19ec281e88d89170dd98338ec2269 (523,883 bytes), internal name skill-manager-ui
 ```
+
+### Round-21 — Snap button moved from Library to QuickCopy (design + code)
+
+Decision (user): the Snap button is project-based, so it belongs in
+QuickCopy, not the Library store. The design edit was made in the
+FigCraft app and was **unsaved** when this round started (`dirty: true`);
+per the Round-18 protocol it was preserved first — recovery snapshot
+`~/.config/FigCraft/Recovery/785071/1.figcraft` (00:40, md5
+`e40fb6ada230d1ac848feef38dc40904`, copied to
+`/tmp/opencode/sm-snapmove/recovery-snapshot.figcraft`) — and installed
+from that snapshot (CLI save under the correct basename, `versions/`
+entry stripped to match the repo's `document.json`+`thumbnail.png`
+convention; converted nodes verified identical to the snapshot).
+Official file was 312,953 bytes, md5 `fad53968aaff51de1cd60c38f6fd39da`
+(identical document content), since re-saved by the app itself to
+524,944 bytes, md5 `68656f1f8cdeebb4f94dba7e31988cb0` — the only node
+delta is footer label 1650's transform shifting 1 px (453,776); audit
+totals unchanged (799/833, all zero checks);
+app tab saved clean via the delivered-save flow (`dirty: false`).
+
+Design changes (converted-JSON diff vs Round-20, the complete delta):
+- Removed snap button groups (rect + camera bump/body/lens + label,
+  5 nodes each) from all 6 Library frames; added the same groups at
+  (1116,72) 124×36 in QuickCopy frames 2105/7030 and the reference
+  sheets 4605–5073/5129, wired `navigate → 3193` (fresh Snap dialog).
+  Skills-count captions in 2105/7030 shifted x1030 → x890 to clear it.
+- Snap dialog Close buttons (2597/3196/3237/5924) and frame 5869's
+  Paste button (5914) retargeted `navigate 3 → 2105` (dialog now opens
+  from QuickCopy). No other node changed.
+- Audit on the final file (exit 0): frames 129 (29+100, excl. reference),
+  alignment pairs 503, interactions 799 | actions 833, all other checks 0,
+  unreachable 0 (same 4 exemptions).
+- Exports re-run: `library*.png` (6), `quickcopy.png`,
+  `quickcopy-symlink.png`, `quickcopy-list-1..5.png`, `quickcopy-history.png`;
+  `prototype.html` regenerated full 144-frame via the flattened-temp
+  method (11,910,255 bytes).
+
+Code mirror (`crates/sm-ui`): Snap button removed from the Library
+heading row (`library.rs`); identical button added to the QuickCopy
+heading row after the count caption (`quick_copy.rs`, new
+`QuickCopyMsg::OpenSnapClicked` → `QuickCopyOutput::OpenSnap`); the
+shell forwards it (`AppMsg::OpenSnap`) to the Library component's
+existing `LibraryMsg::OpenSnapDialog` — the same sender path the global
+Snap hotkey and `--activate snap` already used, so the dialog
+implementation and its snap-service wiring stay where they are.
+Verified: container gate `testing/build-ui.sh` PASS (156 sm-ui tests,
+clippy `-D warnings`, fmt clean); real app under Xvfb in-container
+(screenshots `testing/smoke-snapmove-*.png`): Library heading has no
+Snap button, QuickCopy heading shows Snap beside the count caption,
+and clicking it opens the Snap to Project dialog end-to-end.

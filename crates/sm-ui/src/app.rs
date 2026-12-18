@@ -98,6 +98,9 @@ pub enum AppMsg {
     SelectPage(Page),
     /// Show a transient toast (forwarded component feedback).
     ShowToast(String),
+    /// QuickCopy heading "Snap" button: open the Snap-to-Project dialog
+    /// via the Library component (which owns the snap service wiring).
+    OpenSnap,
     /// Ctrl+F: go to Library and focus its search entry.
     FocusSearch,
     /// F5: refresh the Library inventory.
@@ -732,6 +735,7 @@ impl SimpleComponent for App {
             })
             .forward(sender.input_sender(), |output| match output {
                 crate::quick_copy::QuickCopyOutput::Toast(text) => AppMsg::ShowToast(text),
+                crate::quick_copy::QuickCopyOutput::OpenSnap => AppMsg::OpenSnap,
             });
 
         let settings = crate::settings::Settings::builder()
@@ -950,6 +954,11 @@ impl SimpleComponent for App {
         match msg {
             AppMsg::SelectPage(page) => self.select_page(page),
             AppMsg::ShowToast(text) => self.show_toast(&text),
+            AppMsg::OpenSnap => {
+                self.library
+                    .sender()
+                    .emit(crate::library::LibraryMsg::OpenSnapDialog);
+            }
             AppMsg::WatcherRootsChanged(roots) => {
                 self.rebuild_watcher(roots);
             }

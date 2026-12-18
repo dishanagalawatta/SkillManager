@@ -119,7 +119,10 @@ pub enum LibraryMsg {
     ClearSearch,
     /// Clear the search query and every active filter control.
     ClearSearchFilters,
-    /// Header "Snap" button clicked — opens the snap dialog.
+    /// Open the snap dialog. The Snap entry point lives in QuickCopy
+    /// (snap-to-project is project-based); the shell forwards QuickCopy's
+    /// request (and the global snap hotkey / `--activate snap`) here,
+    /// since this component owns the snap service wiring.
     OpenSnapDialog,
     /// Deploy dialog: target project dropdown changed (index into
     /// the dialog's project options).
@@ -2081,35 +2084,6 @@ impl SimpleComponent for Library {
                     set_label: "Library",
                     set_xalign: 0.0,
                     add_css_class: "title-1",
-                },
-
-                gtk::Box {
-                    set_hexpand: true,
-                },
-
-                gtk::Button {
-                    add_css_class: "sm-outline",
-                    set_tooltip_text: Some("Capture a screenshot into a project"),
-                    connect_clicked[sender] => move |_| {
-                        sender.input(LibraryMsg::OpenSnapDialog);
-                    },
-                    #[wrap(Some)]
-                    set_child = &gtk::Box {
-                        set_orientation: gtk::Orientation::Horizontal,
-                        set_spacing: 6,
-                        set_halign: gtk::Align::Center,
-
-                        // No "camera-symbolic" in Adwaita;
-                        // camera-photo is the verified equivalent.
-                        gtk::Image {
-                            set_icon_name: Some("camera-photo-symbolic"),
-                            set_valign: gtk::Align::Center,
-                            set_accessible_role: gtk::AccessibleRole::Presentation,
-                        },
-                        gtk::Label {
-                            set_label: "Snap",
-                        },
-                    },
                 },
             },
 

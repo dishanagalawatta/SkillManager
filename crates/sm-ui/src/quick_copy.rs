@@ -80,6 +80,9 @@ fn client_logo_image(client: ClientKind) -> gtk4::Image {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QuickCopyOutput {
     Toast(String),
+    /// Heading "Snap" button clicked: ask the shell to open the
+    /// Snap-to-Project dialog (owned by the Library component).
+    OpenSnap,
 }
 
 /// Initialisation payload: the data sources the view reads through.
@@ -122,6 +125,8 @@ pub enum QuickCopyMsg {
     ClearHistoryClicked,
     /// Per-project "Pull" in the deploy overview (project id).
     PullProject(String),
+    /// Heading "Snap" button clicked.
+    OpenSnapClicked,
     /// Commands "Edit" clicked (opens the edit dialog for the
     /// currently selected command).
     EditCommandClicked,
@@ -745,6 +750,31 @@ impl SimpleComponent for QuickCopy {
                     set_valign: gtk::Align::Center,
                     add_css_class: "caption",
                     add_css_class: "sm-page-subtitle",
+                },
+
+                gtk::Button {
+                    add_css_class: "sm-outline",
+                    set_tooltip_text: Some("Capture a screenshot into a project"),
+                    connect_clicked[sender] => move |_| {
+                        sender.input(QuickCopyMsg::OpenSnapClicked);
+                    },
+                    #[wrap(Some)]
+                    set_child = &gtk::Box {
+                        set_orientation: gtk::Orientation::Horizontal,
+                        set_spacing: 6,
+                        set_halign: gtk::Align::Center,
+
+                        // No "camera-symbolic" in Adwaita;
+                        // camera-photo is the verified equivalent.
+                        gtk::Image {
+                            set_icon_name: Some("camera-photo-symbolic"),
+                            set_valign: gtk::Align::Center,
+                            set_accessible_role: gtk::AccessibleRole::Presentation,
+                        },
+                        gtk::Label {
+                            set_label: "Snap",
+                        },
+                    },
                 },
             },
 
@@ -1417,6 +1447,9 @@ impl SimpleComponent for QuickCopy {
                 };
                 self.refresh_sync_summaries(sender.input_sender());
                 let _ = sender.output(QuickCopyOutput::Toast(self.status.clone()));
+            }
+            QuickCopyMsg::OpenSnapClicked => {
+                let _ = sender.output(QuickCopyOutput::OpenSnap);
             }
             QuickCopyMsg::EditCommandClicked => {
                 if let Some(command) = self.selected_command_row().cloned() {
