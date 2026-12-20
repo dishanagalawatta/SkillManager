@@ -113,6 +113,10 @@ the user's repositories; the store indexes metadata and bodies.
   under Xvfb; never run GUI verification against the host desktop session.
   Design evidence lives in [`design/figcraft/`](design/figcraft/) and
   [`design/figcraft/DESIGN-AUDIT.md`](design/figcraft/DESIGN-AUDIT.md).
+- Formal spec: `bash design/tla/run-tlc.sh all` — TLC safety invariants
+  (bounded), frame-reachability probes and abstract liveness for the
+  FigCraft co-design model; evidence in `design/tla/evidence/`
+  (ADR-0053).
 - Packaging: `bash testing/build-package.sh` builds the `.deb` (with an `ldd`
   GTK gate) and a best-effort AppImage into `dist/rust/`.
 

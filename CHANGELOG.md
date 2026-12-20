@@ -116,6 +116,30 @@ prototype (ADR-0052):
   with this batch. Container gate: 156 `sm-ui` tests pass, clippy
   `-D warnings` clean; host `cargo fmt --check` clean.
 
+
+### Changed — TLA+ backport of the FigCraft co-design; UI alignment fixes
+
+The FigCraft co-design is now also an executable TLA+ model
+(`design/tla/SkillManagerUI.tla`, ADR-0053): scripted inventory extraction
+(833 actions), TLC bounded safety suites, 31/31 frame-reachability probes
+and an abstract toast/rebind liveness check (evidence in
+`design/tla/evidence/`). `design/tla/TRACEABILITY.md` maps every frame and
+overlay to model actions and Rust symbols, with a drift register. Code was
+refactored slice-by-slice to match the verified design:
+
+- npx Pull/Check pills are clickable again and report the design's
+  NpxNote text (were insensitive); dialogs clear their stored
+  window/status slots on WM close; Snap-to-Project is single-instance;
+  toasts replace instead of queueing (single-overlay model); ~19
+  success/guard outcomes that only set the status line now emit their
+  design toasts; annotation-add and task-toggle report feedback;
+  single-skill deploy reads “Deployed: <dest>”.
+- Verified in the Ubuntu 24.04 container: 157 `sm-ui` tests pass,
+  clippy `-D warnings` clean, fmt clean; real app driven in headless
+  sway (Snap dialog single-instance + close, rapid-toast lifecycle)
+  with screenshots inspected. Canonical FigCraft snapshot committed
+  with the audit rounds that used it (DESIGN-AUDIT Addenda 1–5).
+
 ## [2.15.2] - 2026-12-07
 
 ### Fixed
