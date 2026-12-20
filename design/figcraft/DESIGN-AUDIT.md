@@ -1670,3 +1670,107 @@ clippy `-D warnings`, fmt clean); real app under Xvfb in-container
 (screenshots `testing/smoke-snapmove-*.png`): Library heading has no
 Snap button, QuickCopy heading shows Snap beside the count caption,
 and clicking it opens the Snap to Project dialog end-to-end.
+
+## 2026-12-20 — TLA+ backport round (code alignment, no design change)
+
+The FigCraft co-design was backported into a verified TLA+ model
+(`design/tla/`, track `conductor/tracks/tla-codesign-backport/`, ADR-0053):
+scripted inventory (833 actions), bounded TLC safety suites, 31/31 frame
+reachability probes, abstract toast/rebind liveness — all green, evidence
+in `design/tla/evidence/README.md`. No design nodes changed this round
+(canonical `.figcraft` byte-identical; audit.py baseline unchanged:
+129 frames, 799 interactions, 833 actions, all defect counters 0).
+
+Code aligned to the verified design (`crates/sm-ui`):
+- Updates: npx Pull/Check pills are clickable again (were insensitive);
+  handlers short-circuit via pure `package_action_guard` and report the
+  design's NpxNote text as a toast. Drift D-NPX-01 closed (test:
+  `package_action_guard_short_circuits_npx_pull_and_check`).
+- Library deploy, QuickCopy edit-command and Updates edit-package dialogs:
+  WM-close now clears the stored window/status slots via
+  `connect_close_request` (dialog-closed state is slot-free in the model).
+  Drift D-DIALOG-01 closed.
+Verified: `bash testing/build-ui.sh` PASS (157 sm-ui tests, clippy
+`-D warnings`, fmt clean); host `cargo test --workspace --exclude sm-ui`
+and clippy exit 0. No layout/visibility/text changes, so no frame
+re-exports or screenshots this round (rule 9 direction B N/A, recorded
+in `design/tla/TRACEABILITY.md`). Open drifts for later slices: D-SNAP-01
+(single Snap instance), D-TOAST-01 (toast queue semantics), D-GUARDCOPY-01
+(guard-message copy vs toast frames).
+
+### Addendum — same day, slices S1/S5 (code alignment, no design change)
+
+- Snap-to-Project is now single-instance in code (`snap_window` slot in
+  Library; reopen presents the existing dialog; any close clears the
+  slot) matching the model's one-modal Snap. Drift D-SNAP-01 closed.
+- Toasts now replace rather than queue (`App::current_toast` dismissed
+  before adding the next), matching the single-overlay design model.
+  Drift D-TOAST-01 closed.
+- Guard-copy audit vs toast-frame texts: all matched verbatim except
+  NpxNote, now the design's single combined sentence in code. Guard-copy
+  drift resolved (one code-only guard string has no design frame: "No
+  project to deploy into.").
+Verified: `bash testing/build-ui.sh` PASS (157 sm-ui tests, clippy, fmt);
+`bash testing/wayland-smoke.sh` PASS with screenshots inspected
+(Library renders seeded skills; missing icon glyphs are the container
+icon theme). Rapid-toast and double-open-Snap sequences were not
+visually driven by the smoke harness — pinned by model inspection +
+gates, listed as screenshot TODOs in design/tla/TRACEABILITY.md.
+
+### Addendum 2 — same day, copy-outcome conformance (slices S2/S3/S6)
+
+All 100 overlay texts extracted from the converted design JSON and
+compared with code strings. Fixes (code only, design unchanged):
+annotation-add and task-toggle now report "Annotation added." /
+"Task updated." (were silent); Library single-skill deploy now reads
+"Deployed: <dest>" per the Deployed frame (batch/partial forms kept —
+no design counterexample frames). Everything else matched verbatim or
+by template pattern, incl. Library empty/no-match panes and the
+Updates hero "You're up to date.". Drift D-FEEDBACK-01 closed.
+Verified: container gate PASS (157 tests), host tests/clippy/fmt exit
+0. Toast texts are programmatic-verbatim vs frames; visual driving
+remains TODO as recorded above.
+
+### Addendum 3 — same day, toast-emission sweep + Snap visual (closeout)
+
+- ~19 settings/quick-copy success/guard arms now emit the toast their
+  design overlay specifies (see D-FEEDBACK-02 in
+  `design/tla/TRACEABILITY.md`); folder-pick failures and compact
+  toggles toast too. S8 file-chooser parity resolved as not-drift
+  (D-CHOOSER-01): GTK dialogs differ from the mock frames only in
+  chrome, outcomes match.
+- Snap visual drive (headless sway, real binary): `--activate snap`
+  shows exactly the Snap dialog + main window; compositor kill of the
+  dialog (real close request) returns to one window; screenshot
+  inspected — dialog renders correctly with capture-gated disabled
+  states. Observation (pre-existing, not from this track): at sway's
+  tiled ~50% width the Height crop spinner clips at the dialog's
+  right edge; worth a future responsive-layout round.
+- Closeout gates (settled state): TLC all suites OK, audit.py 0
+  defects, container PASS (157 tests), Wayland smoke PASS, host
+  test/clippy/fmt exit 0. Track archived; rapid-toast visual sequence
+  remains the one undriven TODO (code-inspection pinned).
+
+### Addendum 4 — same day, rapid-toast visual drive (residual closed)
+
+Real binary in headless sway, seeded project watched: two rapid
+modifications of a watched SKILL.md. Inspected frames
+(`testing/smoke-toast-1-first.png`, `-2-second.png`, `-3-after-timeout.png`):
+exactly one "Library updated" pill after each modification (no
+stacking), pill cleanly rendered bottom-centre, and no toast after
+the timeout elapsed. Replacement mechanism remains pinned in code
+(`show_toast` dismisses the current toast); the drive proves the
+live single-toast lifecycle. No code or design changes this round.
+
+### Addendum 5 — same day, Snap narrow-width clipping investigated (no change)
+
+The Height crop spinner clipping observed in the sway Snap screenshot
+is a tiling artefact: headless output 1280x720 -> 640px tile, below
+the dialog's GTK minimum width (crop row: 4 label+spin pairs at
+design width 76px each + Apply crop, natural width ~650px+). Desktop
+WMs honour GtkWindow minimum size, so the dialog cannot be shrunk
+into clipping there. No code or design change: a two-row layout would
+diverge from the FigCraft Snap frame (single row ending x=770/1280)
+for a tiling-only scenario. Revisit only via a design round if
+narrow-window support becomes a requirement. Recorded in
+`design/tla/TRACEABILITY.md` (S5 final-pass note).
