@@ -132,6 +132,9 @@ pub enum QuickCopyMsg {
     EditCommandClicked,
     /// Command edit-dialog Save: (command_id, name, icon).
     CommandEditSave(String, String, Option<String>),
+    /// Edit-command dialog closed (Cancel, WM close, or the close
+    /// after a successful save): clear the stored window/status slots.
+    CommandEditClosed,
     /// Re-read projects/skills/commands/history from the source
     /// (sent by the shell on navigating here, so changes made while
     /// on another page — e.g. Settings add-project — appear without
@@ -423,6 +426,16 @@ impl QuickCopy {
         content.append(&action_row);
 
         window.set_child(Some(&content));
+        // Any close path (Cancel, WM close, save-success close) must
+        // clear the stored slots; the design's dialog-closed state is
+        // slot-free. Returning false lets GTK complete the close.
+        {
+            let closed_sender = sender.input_sender().clone();
+            window.connect_close_request(move |_| {
+                closed_sender.emit(QuickCopyMsg::CommandEditClosed);
+                gtk4::glib::Propagation::Proceed
+            });
+        }
         self.command_edit_window = Some(window.clone());
         self.command_edit_status = Some(status);
         window.present();
@@ -1328,6 +1341,7 @@ impl SimpleComponent for QuickCopy {
                 Ok(new_id) => {
                     self.command_entry.set_text("");
                     self.status = format!("Created command '{}'.", name.trim());
+                    let _ = sender.output(QuickCopyOutput::Toast(self.status.clone()));
                     self.refresh_commands(sender.input_sender());
                     if let Some(position) = self.command_rows.iter().position(|c| c.id == new_id) {
                         self.selected_command = position;
@@ -1345,10 +1359,12 @@ impl SimpleComponent for QuickCopy {
             QuickCopyMsg::AddSelectedSkillToCommand => {
                 let Some(skill_id) = self.selected_skill_id() else {
                     self.status = "No skill selected.".to_string();
+                    let _ = sender.output(QuickCopyOutput::Toast(self.status.clone()));
                     return;
                 };
                 let Some(command_id) = self.selected_command_row().map(|c| c.id.clone()) else {
                     self.status = "No command selected.".to_string();
+                    let _ = sender.output(QuickCopyOutput::Toast(self.status.clone()));
                     return;
                 };
                 let skill_name = skill_display_name(&skill_id, &self.skills, &self.all_skills);
@@ -1359,6 +1375,7 @@ impl SimpleComponent for QuickCopy {
                 match self.commands_source.add_skills(&command_id, &[skill_id]) {
                     Ok(()) => {
                         self.status = format!("Added {skill_name} to {command_name}.");
+                        let _ = sender.output(QuickCopyOutput::Toast(self.status.clone()));
                         self.refresh_commands(sender.input_sender());
                     }
                     Err(error) => self.status = error,
@@ -1367,12 +1384,14 @@ impl SimpleComponent for QuickCopy {
             QuickCopyMsg::RemoveCommandSkill(skill_id) => {
                 let Some(command_id) = self.selected_command_row().map(|c| c.id.clone()) else {
                     self.status = "No command selected.".to_string();
+                    let _ = sender.output(QuickCopyOutput::Toast(self.status.clone()));
                     return;
                 };
                 let display = skill_display_name(&skill_id, &self.skills, &self.all_skills);
                 match self.commands_source.remove_skill(&command_id, &skill_id) {
                     Ok(()) => {
                         self.status = format!("Removed {display}.");
+                        let _ = sender.output(QuickCopyOutput::Toast(self.status.clone()));
                         self.refresh_commands(sender.input_sender());
                     }
                     Err(error) => self.status = error,
@@ -1406,6 +1425,7 @@ impl SimpleComponent for QuickCopy {
                     }
                     _ => self.status = "Nothing to check yet.".to_string(),
                 }
+                let _ = sender.output(QuickCopyOutput::Toast(self.status.clone()));
             }
             QuickCopyMsg::DeployClicked => {
                 self.clear_sync_summaries(sender.input_sender());
@@ -1456,6 +1476,7 @@ impl SimpleComponent for QuickCopy {
                     self.open_command_edit(&command, &sender);
                 } else {
                     self.status = "No command selected.".to_string();
+                    let _ = sender.output(QuickCopyOutput::Toast(self.status.clone()));
                 }
             }
             QuickCopyMsg::CommandEditSave(id, name, icon) => {
@@ -1482,6 +1503,10 @@ impl SimpleComponent for QuickCopy {
                         let _ = sender.output(QuickCopyOutput::Toast(self.status.clone()));
                     }
                 }
+            }
+            QuickCopyMsg::CommandEditClosed => {
+                self.command_edit_window.take();
+                self.command_edit_status = None;
             }
             QuickCopyMsg::HistoryEntryClicked(text) => {
                 let result = self.source.copy_history_text(&text);

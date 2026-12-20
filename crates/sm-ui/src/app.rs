@@ -216,6 +216,10 @@ pub struct App {
     nav_buttons: Vec<(Page, gtk4::ToggleButton)>,
     /// Toast overlay wrapping the stack (real handle assigned in init).
     toast_overlay: adw::ToastOverlay,
+    /// Currently showing toast, if any. A new toast dismisses the
+    /// previous one first, matching the design's single-overlay model
+    /// (the overlay would otherwise queue toasts back-to-back).
+    current_toast: Option<adw::Toast>,
     /// Shell-owned settings handle (window state, appearance, last page).
     window_source: std::rc::Rc<std::cell::RefCell<Box<dyn crate::settings_model::SettingsSource>>>,
     appearance: String,
@@ -375,10 +379,17 @@ fn schedule_window_save(
 }
 
 impl App {
-    fn show_toast(&self, text: &str) {
+    fn show_toast(&mut self, text: &str) {
+        // Single-toast model (verified design): dismiss the showing
+        // toast before adding the new one instead of queueing behind
+        // it. Dismissing an already-timed-out toast is a no-op.
+        if let Some(previous) = self.current_toast.take() {
+            previous.dismiss();
+        }
         let toast = adw::Toast::new(&toast_text(text));
         toast.set_timeout(3);
-        self.toast_overlay.add_toast(toast);
+        self.toast_overlay.add_toast(toast.clone());
+        self.current_toast = Some(toast);
     }
 
     /// Show or hide the persistent watching-off banner (tooltip
@@ -809,6 +820,7 @@ impl SimpleComponent for App {
             // Replaced with the real stack widget after `view_output!`.
             stack: adw::ViewStack::new(),
             toast_overlay: adw::ToastOverlay::new(),
+            current_toast: None,
             nav_buttons: Vec::new(),
             window_source: std::rc::Rc::clone(&window_source),
             appearance,

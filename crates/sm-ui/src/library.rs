@@ -133,6 +133,9 @@ pub enum LibraryMsg {
     DeployConfirmClicked,
     /// Deploy dialog: "Cancel" button clicked.
     DeployCancelClicked,
+    /// Snap dialog was closed (Close button, WM close): clear the
+    /// stored snap window slot so the next open builds a fresh dialog.
+    SnapClosed,
 }
 
 /// What the Library asks the shell to do. Forwarded in `app.rs` to a
@@ -203,10 +206,16 @@ pub fn deploy_status_text(
     ok: usize,
     total: usize,
     project_name: &str,
+    dest: Option<&str>,
     first_error: Option<&str>,
 ) -> String {
     match first_error {
-        None if total == 1 => format!("Deployed to {project_name}."),
+        // Design's Deployed overlay shows the destination path for the
+        // single-skill case ("Deployed: ~/.dotfiles/brainstorming").
+        None if total == 1 => match dest {
+            Some(dest) => format!("Deployed: {dest}"),
+            None => format!("Deployed to {project_name}."),
+        },
         None => format!("Deployed {ok} skills to {project_name}."),
         Some(error) if total == 1 => format!("Deploy failed: {error}"),
         Some(error) => {
@@ -573,6 +582,9 @@ pub struct Library {
     /// ids, target options/index and Copy/Symlink mode it was opened
     /// with (all edited via `Deploy*` messages).
     deploy_window: Option<gtk4::Window>,
+    /// Snap-to-Project dialog window while open (single instance, as
+    /// in the design's modal model; cleared on any close path).
+    snap_window: Option<gtk4::Window>,
     deploy_skills: Vec<String>,
     deploy_projects: Vec<(String, String, String)>,
     deploy_project_idx: usize,
@@ -980,11 +992,27 @@ impl Library {
         content.append(&action_row);
 
         window.set_child(Some(&content));
+        // WM close must behave like Cancel (clear the stored window
+        // and pending skills); otherwise a stale closed window stays
+        // in the slot. Returning false lets GTK complete the close.
+        {
+            let close_sender = sender.input_sender().clone();
+            window.connect_close_request(move |_| {
+                close_sender.emit(LibraryMsg::DeployCancelClicked);
+                gtk4::glib::Propagation::Proceed
+            });
+        }
         self.deploy_window = Some(window.clone());
         window.present();
     }
 
-    fn open_snap_dialog(&self, sender: &ComponentSender<Self>) {
+    fn open_snap_dialog(&mut self, sender: &ComponentSender<Self>) {
+        // Single instance (design modal): reopening while open just
+        // presents the existing dialog instead of stacking a new one.
+        if let Some(window) = &self.snap_window {
+            window.present();
+            return;
+        }
         let output_sender = sender.output_sender().clone();
         fn set_status(label: &gtk4::Label, text: &str) {
             label.set_text(text);
@@ -1738,6 +1766,16 @@ impl Library {
         content.append(&hint);
 
         window.set_child(Some(&content));
+        // Any close path (Close button, WM close) clears the slot so
+        // the next open builds a fresh dialog with fresh edit state.
+        {
+            let closed_sender = sender.input_sender().clone();
+            window.connect_close_request(move |_| {
+                closed_sender.emit(LibraryMsg::SnapClosed);
+                gtk4::glib::Propagation::Proceed
+            });
+        }
+        self.snap_window = Some(window.clone());
         window.present();
     }
 }
@@ -2828,6 +2866,7 @@ impl SimpleComponent for Library {
             group_toggle: group_toggle_widget.clone(),
             collections_dropdown: collections_dropdown_widget.clone(),
             deploy_window: None,
+            snap_window: None,
             deploy_skills: Vec::new(),
             deploy_projects: Vec::new(),
             deploy_project_idx: 0,
@@ -3049,7 +3088,8 @@ impl SimpleComponent for Library {
                     match self.source.add_annotation(&id, &text) {
                         Ok(()) => {
                             self.annotation_entry.set_text("");
-                            self.copy_status.clear();
+                            self.copy_status = "Annotation added.".to_string();
+                            let _ = sender.output(LibraryOutput::Toast(self.copy_status.clone()));
                         }
                         Err(error) => self.copy_status = error,
                     }
@@ -3200,9 +3240,13 @@ impl SimpleComponent for Library {
                     let symlink = self.deploy_symlink;
                     let mut ok = 0_usize;
                     let mut first_error: Option<String> = None;
+                    let mut dest: Option<String> = None;
                     for skill_id in &skills {
                         match self.source.deploy(skill_id, &project_id, symlink) {
-                            Ok(_) => ok += 1,
+                            Ok(deployed_to) => {
+                                ok += 1;
+                                dest = Some(deployed_to);
+                            }
                             Err(error) => {
                                 if first_error.is_none() {
                                     first_error = Some(error);
@@ -3210,8 +3254,13 @@ impl SimpleComponent for Library {
                             }
                         }
                     }
-                    self.copy_status =
-                        deploy_status_text(ok, skills.len(), &project_name, first_error.as_deref());
+                    self.copy_status = deploy_status_text(
+                        ok,
+                        skills.len(),
+                        &project_name,
+                        dest.as_deref(),
+                        first_error.as_deref(),
+                    );
                     let _ = sender.output(LibraryOutput::Toast(self.copy_status.clone()));
                     self.refresh_rows();
                     self.rebuild_store();
@@ -3219,6 +3268,9 @@ impl SimpleComponent for Library {
                 }
             }
             LibraryMsg::OpenSnapDialog => self.open_snap_dialog(&sender),
+            LibraryMsg::SnapClosed => {
+                self.snap_window.take();
+            }
             LibraryMsg::Refresh => {
                 // Same path as a search rebuild (rows re-read from the
                 // source first): selection restoration and the
@@ -3372,19 +3424,29 @@ mod tests {
     #[test]
     fn deploy_status_text_covers_single_batch_and_failures() {
         assert_eq!(
-            deploy_status_text(1, 1, "dotfiles", None),
+            deploy_status_text(
+                1,
+                1,
+                "dotfiles",
+                Some("/home/u/.dotfiles/brainstorming"),
+                None
+            ),
+            "Deployed: /home/u/.dotfiles/brainstorming"
+        );
+        assert_eq!(
+            deploy_status_text(1, 1, "dotfiles", None, None),
             "Deployed to dotfiles."
         );
         assert_eq!(
-            deploy_status_text(3, 3, "dotfiles", None),
+            deploy_status_text(3, 3, "dotfiles", None, None),
             "Deployed 3 skills to dotfiles."
         );
         assert_eq!(
-            deploy_status_text(0, 1, "dotfiles", Some("destination exists")),
+            deploy_status_text(0, 1, "dotfiles", None, Some("destination exists")),
             "Deploy failed: destination exists"
         );
         assert_eq!(
-            deploy_status_text(2, 3, "dotfiles", Some("boom")),
+            deploy_status_text(2, 3, "dotfiles", None, Some("boom")),
             "Deployed 2 of 3 skills to dotfiles — first failure: boom"
         );
     }

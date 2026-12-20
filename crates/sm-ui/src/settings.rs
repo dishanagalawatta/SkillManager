@@ -1761,6 +1761,7 @@ impl SimpleComponent for Settings {
             }
             SettingsMsg::FolderPickFailed(error) => {
                 self.status = error;
+                let _ = sender.output(SettingsOutput::Toast(self.status.clone()));
             }
             SettingsMsg::OpenSourcePicker => {
                 let parent = self
@@ -1821,13 +1822,18 @@ impl SimpleComponent for Settings {
                     Ok(()) => format!("Copied: {SNAP_COMMAND}"),
                     Err(error) => format!("Copy failed: {error}"),
                 };
+                let _ = sender.output(SettingsOutput::Toast(self.status.clone()));
             }
             SettingsMsg::TasksProjectChanged(index) => {
                 self.selected_tasks_project = index as usize;
                 self.refresh_tasks(sender.input_sender());
             }
             SettingsMsg::TaskToggled(id) => match self.tasks.toggle_task(&id) {
-                Ok(()) => self.refresh_tasks(sender.input_sender()),
+                Ok(()) => {
+                    self.status = "Task updated.".to_string();
+                    self.refresh_tasks(sender.input_sender());
+                    let _ = sender.output(SettingsOutput::Toast(self.status.clone()));
+                }
                 Err(error) => self.status = error,
             },
             SettingsMsg::AddTask(title) => {
@@ -1854,6 +1860,7 @@ impl SimpleComponent for Settings {
                     self.collection_entry.set_text("");
                     self.status = format!("Created collection '{}'.", name.trim());
                     self.refresh_collections(sender.input_sender());
+                    let _ = sender.output(SettingsOutput::Toast(self.status.clone()));
                 }
                 Err(error) => self.status = error,
             },
@@ -1870,6 +1877,7 @@ impl SimpleComponent for Settings {
                             name.as_deref().unwrap_or("collection")
                         );
                         self.refresh_collections(sender.input_sender());
+                        let _ = sender.output(SettingsOutput::Toast(self.status.clone()));
                     }
                     Err(error) => self.status = error,
                 }
@@ -1891,17 +1899,22 @@ impl SimpleComponent for Settings {
                                 self.status =
                                     format!("Added {} to {}.", project.name, collection.name);
                                 self.refresh_collections(sender.input_sender());
+                                let _ = sender.output(SettingsOutput::Toast(self.status.clone()));
                             }
                             Err(error) => self.status = error,
                         }
                     }
-                    _ => self.status = "No collection/project selected.".to_string(),
+                    _ => {
+                        self.status = "No collection/project selected.".to_string();
+                        let _ = sender.output(SettingsOutput::Toast(self.status.clone()));
+                    }
                 }
             }
             SettingsMsg::UnassignProject(project_id) => {
                 let Some(collection) = self.collections.get(self.selected_collection).cloned()
                 else {
                     self.status = "No collection selected.".to_string();
+                    let _ = sender.output(SettingsOutput::Toast(self.status.clone()));
                     return;
                 };
                 let project_name = self
@@ -1917,6 +1930,7 @@ impl SimpleComponent for Settings {
                             collection.name
                         );
                         self.refresh_collections(sender.input_sender());
+                        let _ = sender.output(SettingsOutput::Toast(self.status.clone()));
                     }
                     Err(error) => self.status = error,
                 }
@@ -1930,6 +1944,7 @@ impl SimpleComponent for Settings {
                     Ok(()) => {
                         crate::app::apply_appearance(value);
                         self.status = format!("Appearance set to {value}.");
+                        let _ = sender.output(SettingsOutput::Toast(self.status.clone()));
                     }
                     Err(error) => {
                         self.status = error;
@@ -1960,6 +1975,7 @@ impl SimpleComponent for Settings {
                     Ok(()) => "Copied diagnostics.".to_string(),
                     Err(error) => format!("Copy failed: {error}"),
                 };
+                let _ = sender.output(SettingsOutput::Toast(self.status.clone()));
             }
             SettingsMsg::ShortcutRebindClicked(action) => {
                 *self.capture_armed.borrow_mut() = Some(action);
@@ -1968,6 +1984,7 @@ impl SimpleComponent for Settings {
             SettingsMsg::ShortcutCaptureCancelled => {
                 *self.capture_armed.borrow_mut() = None;
                 self.status = "Rebind cancelled.".to_string();
+                let _ = sender.output(SettingsOutput::Toast(self.status.clone()));
                 self.refresh_shortcuts(sender.input_sender());
             }
             SettingsMsg::ShortcutCaptured(action, trigger) => {
@@ -1984,6 +2001,7 @@ impl SimpleComponent for Settings {
                 } else {
                     self.source.set_shortcut(&action, &trigger)
                 };
+                let succeeded = persist.is_ok();
                 self.status = match persist {
                     Ok(()) => format!(
                         "{label} set to {}.",
@@ -1991,6 +2009,9 @@ impl SimpleComponent for Settings {
                     ),
                     Err(error) => error,
                 };
+                if succeeded {
+                    let _ = sender.output(SettingsOutput::Toast(self.status.clone()));
+                }
                 self.refresh_shortcuts(sender.input_sender());
             }
             SettingsMsg::ShortcutResetClicked(action) => {
@@ -2003,6 +2024,7 @@ impl SimpleComponent for Settings {
                     } else {
                         self.source.set_shortcut(&action, default)
                     };
+                    let succeeded = persist.is_ok();
                     self.status = match persist {
                         Ok(()) => format!(
                             "Reset to {}.",
@@ -2010,12 +2032,16 @@ impl SimpleComponent for Settings {
                         ),
                         Err(error) => error,
                     };
+                    if succeeded {
+                        let _ = sender.output(SettingsOutput::Toast(self.status.clone()));
+                    }
                 }
                 self.refresh_shortcuts(sender.input_sender());
             }
             SettingsMsg::ShortcutResetAllClicked => {
                 self.source.reset_shortcuts();
                 self.status = "All shortcuts reset to defaults.".to_string();
+                let _ = sender.output(SettingsOutput::Toast(self.status.clone()));
                 self.refresh_shortcuts(sender.input_sender());
             }
             SettingsMsg::CompactRowsToggled(compact) => {
@@ -2026,6 +2052,7 @@ impl SimpleComponent for Settings {
                     }
                     Err(error) => error,
                 };
+                let _ = sender.output(SettingsOutput::Toast(self.status.clone()));
                 let _ = sender.output(SettingsOutput::CompactRowsChanged(
                     self.source.compact_rows(),
                 ));
@@ -2039,6 +2066,7 @@ impl SimpleComponent for Settings {
                     Ok(()) => {
                         crate::theme::apply_accent(value);
                         self.status = format!("Accent set to {value}.");
+                        let _ = sender.output(SettingsOutput::Toast(self.status.clone()));
                     }
                     Err(error) => {
                         self.status = error;
@@ -2051,7 +2079,9 @@ impl SimpleComponent for Settings {
             }
             SettingsMsg::FontApplyClicked => {
                 let family = self.font_entry.text().to_string();
-                self.status = match self.source.set_font_family(&family) {
+                let font_result = self.source.set_font_family(&family);
+                let succeeded = font_result.is_ok();
+                self.status = match font_result {
                     Ok(()) => {
                         crate::app::apply_font_family(&self.source.font_family());
                         let stored = self.source.font_family();
@@ -2063,16 +2093,24 @@ impl SimpleComponent for Settings {
                     }
                     Err(error) => error,
                 };
+                if succeeded {
+                    let _ = sender.output(SettingsOutput::Toast(self.status.clone()));
+                }
             }
             SettingsMsg::FontResetClicked => {
                 self.font_entry.set_text("");
-                self.status = match self.source.set_font_family("") {
+                let font_result = self.source.set_font_family("");
+                let succeeded = font_result.is_ok();
+                self.status = match font_result {
                     Ok(()) => {
                         crate::app::apply_font_family("");
                         "Font reset to the system default.".to_string()
                     }
                     Err(error) => error,
                 };
+                if succeeded {
+                    let _ = sender.output(SettingsOutput::Toast(self.status.clone()));
+                }
             }
             SettingsMsg::ExportReportClicked => {
                 let parent = self
