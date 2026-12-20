@@ -5,9 +5,9 @@
 //! pinned below the scroll area):
 //! * **Projects** — rows with name/path and a labelled Remove button;
 //!   "Add Project…" opens a folder picker (`GtkFileDialog`) and
-//!   inserts the picked folder under its basename. Removal is
-//!   immediate (status confirms) — `TODO(integrator)`: add a confirm
-//!   dialog if destructive-removal friction is wanted later.
+//!   inserts the picked folder under its basename. Removal asks for
+//!   confirmation first (destructive alert dialog).
+//! * **Library** — compact-rows density switch for the Library list.
 //! * **Keyboard Shortcuts** — portal-derived guidance text plus a
 //!   "Copy command" button writing `skill-manager --activate snap`
 //!   through the injected `ClipboardPort`.
@@ -58,6 +58,8 @@ pub struct SettingsInit {
 #[derive(Debug)]
 pub enum SettingsMsg {
     RemoveProject(String),
+    /// Confirmation dialog answered "Remove" for this project id.
+    RemoveProjectConfirmed(String),
     RescanProject(String),
     OpenFolderPicker,
     ProjectFolderPicked(PathBuf),
@@ -97,6 +99,9 @@ pub enum SettingsMsg {
     ExportReportClicked,
     /// Save dialog confirmed: (path, report text captured at click).
     ReportSaveRequested(PathBuf, String),
+    /// Export save dialog itself failed (non-dismissal error or a
+    /// path-less result): surfaced as status + toast.
+    ReportExportFailed(String),
     /// Compact-rows toggle flipped.
     CompactRowsToggled(bool),
     /// "Add source…" clicked (folder picker).
@@ -245,6 +250,44 @@ impl Settings {
         fill_sources(&self.sources_list, &self.source.sources(), sender);
     }
 
+    /// Confirmation alert for project removal: removal unindexes the
+    /// project's skills, so a misclick must not do it silently. The
+    /// "Remove" response re-emits as `RemoveProjectConfirmed`.
+    fn confirm_remove_project(&self, id: &str, sender: &ComponentSender<Self>) {
+        use relm4::adw::prelude::{AdwDialogExt, AlertDialogExt};
+        let name = self
+            .projects
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| "project".to_string());
+        let dialog = relm4::adw::AlertDialog::new(
+            Some("Remove project?"),
+            Some(&format!(
+                "“{name}” will be removed and its indexed skills will disappear from the Library."
+            )),
+        );
+        dialog.add_response("cancel", "Cancel");
+        dialog.add_response("remove", "Remove");
+        dialog.set_response_appearance("remove", relm4::adw::ResponseAppearance::Destructive);
+        dialog.set_default_response(Some("cancel"));
+        dialog.set_close_response("cancel");
+        {
+            let id = id.to_string();
+            let dialog_sender = sender.input_sender().clone();
+            dialog.connect_response(None, move |_dialog, response| {
+                if response == "remove" {
+                    dialog_sender.emit(SettingsMsg::RemoveProjectConfirmed(id.clone()));
+                }
+            });
+        }
+        let parent = self
+            .task_entry
+            .root()
+            .and_then(|root| root.downcast::<gtk4::Window>().ok());
+        dialog.present(parent.as_ref());
+    }
+
     fn emit_projects_changed(&self, sender: &ComponentSender<Self>) {
         let _ = sender.output(SettingsOutput::ProjectsChanged(self.project_paths()));
     }
@@ -315,18 +358,11 @@ impl Settings {
         fill_members(&self.members_list, &members, sender);
     }
 
-    /// Current shortcut rows: (action_key, label, stored trigger).
+    /// Current shortcut rows: (action_key, label, stored trigger) —
+    /// in-app and system-wide rows alike (see
+    /// [`crate::settings_model::all_shortcut_rows`]).
     fn shortcut_rows_snapshot(&self) -> Vec<(String, String, String)> {
-        crate::settings_model::SHORTCUT_ACTIONS
-            .iter()
-            .map(|(key, label, _)| {
-                (
-                    key.to_string(),
-                    label.to_string(),
-                    self.source.shortcut(key),
-                )
-            })
-            .collect()
+        crate::settings_model::all_shortcut_rows(&*self.source)
     }
 
     fn refresh_shortcuts(&mut self, sender: &relm4::Sender<SettingsMsg>) {
@@ -463,6 +499,12 @@ fn fill_members(list: &gtk4::ListBox, members: &[ProjectRow], sender: &relm4::Se
 /// Is this file-chooser error just the user cancelling?
 fn is_dismissed(error: &gtk4::glib::Error) -> bool {
     error.kind::<gtk4::DialogError>() == Some(gtk4::DialogError::Dismissed)
+}
+
+/// Status line when the export save dialog itself fails (non-dismissal
+/// chooser errors must not vanish silently). Pure.
+pub fn export_chooser_status(error: &str) -> String {
+    format!("Could not open save dialog: {error}")
 }
 
 fn clear_list(list: &gtk4::ListBox) {
@@ -798,7 +840,7 @@ impl SimpleComponent for Settings {
                     set_spacing: 16,
                     set_margin_bottom: 24,
 
-                    // --- Top row: Projects / Skill sources | Collections / Appearance ---
+                    // --- Top row: Projects / Skill sources | Collections / Appearance / Library ---
                     gtk::Box {
                         set_orientation: gtk::Orientation::Horizontal,
                         set_spacing: 16,
@@ -823,7 +865,7 @@ impl SimpleComponent for Settings {
                                     add_css_class: "sm-card-title",
                                 },
                                 gtk::Label {
-                                    set_label: "Folders indexed automatically. Their skills appear in the Library under the project name.",
+                                    set_label: "Folders indexed automatically. Their skills appear in the Library store.",
                                     set_xalign: 0.0,
                                     set_wrap: true,
                                     add_css_class: "caption",
@@ -861,7 +903,7 @@ impl SimpleComponent for Settings {
                                     add_css_class: "sm-card-title",
                                 },
                                 gtk::Label {
-                                    set_label: "Folders scanned for skills without a project. Their skills appear in the Library with no project attached.",
+                                    set_label: "Folders scanned for skills without a project. Their skills appear in the Library store.",
                                     set_xalign: 0.0,
                                     set_wrap: true,
                                     add_css_class: "caption",
@@ -1003,6 +1045,20 @@ impl SimpleComponent for Settings {
                                             sender.input(SettingsMsg::FontResetClicked);
                                         },
                                     },
+                                },
+                            },
+
+                            // --- Library card ---
+                            gtk::Box {
+                                add_css_class: "sm-card",
+                                set_orientation: gtk::Orientation::Vertical,
+                                set_spacing: 10,
+                                set_valign: gtk::Align::Start,
+
+                                gtk::Label {
+                                    set_label: "Library",
+                                    set_xalign: 0.0,
+                                    add_css_class: "sm-card-title",
                                 },
                                 gtk::Box {
                                     set_orientation: gtk::Orientation::Horizontal,
@@ -1490,25 +1546,7 @@ impl SimpleComponent for Settings {
         shortcuts_box_widget.set_selection_mode(gtk4::SelectionMode::None);
         shortcuts_box_widget.add_css_class("sm-card-list");
         {
-            let mut rows: Vec<(String, String, String)> = crate::settings_model::SHORTCUT_ACTIONS
-                .iter()
-                .map(|(key, label, _)| {
-                    (
-                        key.to_string(),
-                        label.to_string(),
-                        init.source.shortcut(key),
-                    )
-                })
-                .collect();
-            rows.extend(crate::settings_model::GLOBAL_HOTKEY_ACTIONS.iter().map(
-                |(key, label, _)| {
-                    (
-                        key.to_string(),
-                        label.to_string(),
-                        init.source.global_hotkey(key),
-                    )
-                },
-            ));
+            let rows = crate::settings_model::all_shortcut_rows(&*init.source);
             fill_shortcuts(&shortcuts_box_widget, &rows, None, sender.input_sender());
         }
 
@@ -1652,6 +1690,9 @@ impl SimpleComponent for Settings {
                 let _ = sender.output(SettingsOutput::Toast(self.status.clone()));
             }
             SettingsMsg::RemoveProject(id) => {
+                self.confirm_remove_project(&id, &sender);
+            }
+            SettingsMsg::RemoveProjectConfirmed(id) => {
                 let name = self
                     .projects
                     .iter()
@@ -1720,6 +1761,7 @@ impl SimpleComponent for Settings {
             }
             SettingsMsg::FolderPickFailed(error) => {
                 self.status = error;
+                let _ = sender.output(SettingsOutput::Toast(self.status.clone()));
             }
             SettingsMsg::OpenSourcePicker => {
                 let parent = self
@@ -1780,13 +1822,18 @@ impl SimpleComponent for Settings {
                     Ok(()) => format!("Copied: {SNAP_COMMAND}"),
                     Err(error) => format!("Copy failed: {error}"),
                 };
+                let _ = sender.output(SettingsOutput::Toast(self.status.clone()));
             }
             SettingsMsg::TasksProjectChanged(index) => {
                 self.selected_tasks_project = index as usize;
                 self.refresh_tasks(sender.input_sender());
             }
             SettingsMsg::TaskToggled(id) => match self.tasks.toggle_task(&id) {
-                Ok(()) => self.refresh_tasks(sender.input_sender()),
+                Ok(()) => {
+                    self.status = "Task updated.".to_string();
+                    self.refresh_tasks(sender.input_sender());
+                    let _ = sender.output(SettingsOutput::Toast(self.status.clone()));
+                }
                 Err(error) => self.status = error,
             },
             SettingsMsg::AddTask(title) => {
@@ -1813,6 +1860,7 @@ impl SimpleComponent for Settings {
                     self.collection_entry.set_text("");
                     self.status = format!("Created collection '{}'.", name.trim());
                     self.refresh_collections(sender.input_sender());
+                    let _ = sender.output(SettingsOutput::Toast(self.status.clone()));
                 }
                 Err(error) => self.status = error,
             },
@@ -1829,6 +1877,7 @@ impl SimpleComponent for Settings {
                             name.as_deref().unwrap_or("collection")
                         );
                         self.refresh_collections(sender.input_sender());
+                        let _ = sender.output(SettingsOutput::Toast(self.status.clone()));
                     }
                     Err(error) => self.status = error,
                 }
@@ -1850,17 +1899,22 @@ impl SimpleComponent for Settings {
                                 self.status =
                                     format!("Added {} to {}.", project.name, collection.name);
                                 self.refresh_collections(sender.input_sender());
+                                let _ = sender.output(SettingsOutput::Toast(self.status.clone()));
                             }
                             Err(error) => self.status = error,
                         }
                     }
-                    _ => self.status = "No collection/project selected.".to_string(),
+                    _ => {
+                        self.status = "No collection/project selected.".to_string();
+                        let _ = sender.output(SettingsOutput::Toast(self.status.clone()));
+                    }
                 }
             }
             SettingsMsg::UnassignProject(project_id) => {
                 let Some(collection) = self.collections.get(self.selected_collection).cloned()
                 else {
                     self.status = "No collection selected.".to_string();
+                    let _ = sender.output(SettingsOutput::Toast(self.status.clone()));
                     return;
                 };
                 let project_name = self
@@ -1876,6 +1930,7 @@ impl SimpleComponent for Settings {
                             collection.name
                         );
                         self.refresh_collections(sender.input_sender());
+                        let _ = sender.output(SettingsOutput::Toast(self.status.clone()));
                     }
                     Err(error) => self.status = error,
                 }
@@ -1889,6 +1944,7 @@ impl SimpleComponent for Settings {
                     Ok(()) => {
                         crate::app::apply_appearance(value);
                         self.status = format!("Appearance set to {value}.");
+                        let _ = sender.output(SettingsOutput::Toast(self.status.clone()));
                     }
                     Err(error) => {
                         self.status = error;
@@ -1919,6 +1975,7 @@ impl SimpleComponent for Settings {
                     Ok(()) => "Copied diagnostics.".to_string(),
                     Err(error) => format!("Copy failed: {error}"),
                 };
+                let _ = sender.output(SettingsOutput::Toast(self.status.clone()));
             }
             SettingsMsg::ShortcutRebindClicked(action) => {
                 *self.capture_armed.borrow_mut() = Some(action);
@@ -1927,6 +1984,7 @@ impl SimpleComponent for Settings {
             SettingsMsg::ShortcutCaptureCancelled => {
                 *self.capture_armed.borrow_mut() = None;
                 self.status = "Rebind cancelled.".to_string();
+                let _ = sender.output(SettingsOutput::Toast(self.status.clone()));
                 self.refresh_shortcuts(sender.input_sender());
             }
             SettingsMsg::ShortcutCaptured(action, trigger) => {
@@ -1943,6 +2001,7 @@ impl SimpleComponent for Settings {
                 } else {
                     self.source.set_shortcut(&action, &trigger)
                 };
+                let succeeded = persist.is_ok();
                 self.status = match persist {
                     Ok(()) => format!(
                         "{label} set to {}.",
@@ -1950,6 +2009,9 @@ impl SimpleComponent for Settings {
                     ),
                     Err(error) => error,
                 };
+                if succeeded {
+                    let _ = sender.output(SettingsOutput::Toast(self.status.clone()));
+                }
                 self.refresh_shortcuts(sender.input_sender());
             }
             SettingsMsg::ShortcutResetClicked(action) => {
@@ -1962,6 +2024,7 @@ impl SimpleComponent for Settings {
                     } else {
                         self.source.set_shortcut(&action, default)
                     };
+                    let succeeded = persist.is_ok();
                     self.status = match persist {
                         Ok(()) => format!(
                             "Reset to {}.",
@@ -1969,12 +2032,16 @@ impl SimpleComponent for Settings {
                         ),
                         Err(error) => error,
                     };
+                    if succeeded {
+                        let _ = sender.output(SettingsOutput::Toast(self.status.clone()));
+                    }
                 }
                 self.refresh_shortcuts(sender.input_sender());
             }
             SettingsMsg::ShortcutResetAllClicked => {
                 self.source.reset_shortcuts();
                 self.status = "All shortcuts reset to defaults.".to_string();
+                let _ = sender.output(SettingsOutput::Toast(self.status.clone()));
                 self.refresh_shortcuts(sender.input_sender());
             }
             SettingsMsg::CompactRowsToggled(compact) => {
@@ -1985,6 +2052,7 @@ impl SimpleComponent for Settings {
                     }
                     Err(error) => error,
                 };
+                let _ = sender.output(SettingsOutput::Toast(self.status.clone()));
                 let _ = sender.output(SettingsOutput::CompactRowsChanged(
                     self.source.compact_rows(),
                 ));
@@ -1998,6 +2066,7 @@ impl SimpleComponent for Settings {
                     Ok(()) => {
                         crate::theme::apply_accent(value);
                         self.status = format!("Accent set to {value}.");
+                        let _ = sender.output(SettingsOutput::Toast(self.status.clone()));
                     }
                     Err(error) => {
                         self.status = error;
@@ -2010,7 +2079,9 @@ impl SimpleComponent for Settings {
             }
             SettingsMsg::FontApplyClicked => {
                 let family = self.font_entry.text().to_string();
-                self.status = match self.source.set_font_family(&family) {
+                let font_result = self.source.set_font_family(&family);
+                let succeeded = font_result.is_ok();
+                self.status = match font_result {
                     Ok(()) => {
                         crate::app::apply_font_family(&self.source.font_family());
                         let stored = self.source.font_family();
@@ -2022,16 +2093,24 @@ impl SimpleComponent for Settings {
                     }
                     Err(error) => error,
                 };
+                if succeeded {
+                    let _ = sender.output(SettingsOutput::Toast(self.status.clone()));
+                }
             }
             SettingsMsg::FontResetClicked => {
                 self.font_entry.set_text("");
-                self.status = match self.source.set_font_family("") {
+                let font_result = self.source.set_font_family("");
+                let succeeded = font_result.is_ok();
+                self.status = match font_result {
                     Ok(()) => {
                         crate::app::apply_font_family("");
                         "Font reset to the system default.".to_string()
                     }
                     Err(error) => error,
                 };
+                if succeeded {
+                    let _ = sender.output(SettingsOutput::Toast(self.status.clone()));
+                }
             }
             SettingsMsg::ExportReportClicked => {
                 let parent = self
@@ -2048,16 +2127,25 @@ impl SimpleComponent for Settings {
                     parent.as_ref(),
                     Some(&cancellable),
                     move |result| match result {
-                        Ok(file) => {
-                            if let Some(path) = file.path() {
+                        Ok(file) => match file.path() {
+                            Some(path) => {
                                 export_sender
                                     .emit(SettingsMsg::ReportSaveRequested(path, report.clone()));
                             }
-                        }
+                            None => export_sender.emit(SettingsMsg::ReportExportFailed(
+                                export_chooser_status("selected file has no path"),
+                            )),
+                        },
                         Err(error) if is_dismissed(&error) => {}
-                        Err(_) => {}
+                        Err(error) => export_sender.emit(SettingsMsg::ReportExportFailed(
+                            export_chooser_status(&error.to_string()),
+                        )),
                     },
                 );
+            }
+            SettingsMsg::ReportExportFailed(error) => {
+                self.status = error;
+                let _ = sender.output(SettingsOutput::Toast(self.status.clone()));
             }
             SettingsMsg::ReportSaveRequested(path, text) => {
                 let filename = path
@@ -2081,6 +2169,20 @@ mod tests {
 
     fn key(name: &str) -> Key {
         Key::from_name(name).unwrap_or_else(|| panic!("key name {name} must resolve"))
+    }
+
+    #[test]
+    fn export_chooser_status_names_the_failure() {
+        // Regression: non-dismissal save-dialog errors were swallowed
+        // silently (`Err(_) => {}`), unlike the folder pickers.
+        assert_eq!(
+            export_chooser_status("disk full"),
+            "Could not open save dialog: disk full"
+        );
+        assert_eq!(
+            export_chooser_status("selected file has no path"),
+            "Could not open save dialog: selected file has no path"
+        );
     }
 
     #[test]

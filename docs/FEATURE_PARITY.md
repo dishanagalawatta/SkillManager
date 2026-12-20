@@ -12,14 +12,14 @@
 |---|---|---|---|
 | Search (Ctrl+F) | Text search + FTS store; Ctrl+F focuses (P2) | ✅ | — |
 | Category tree (main_category grouping, expand/collapse) | Group-by-category with collapsible headers (P2+P5) | ✅ | — |
-| Filter pills (starred/essential/archived/project/collection) | Starred/Archived toggles + project dropdown + collection dropdown (P2) | ✅ | — |
+| Filter pills (starred/essential/archived/project/collection) | Starred/Archived toggles + collection dropdown (P2; project filter removed in Round-16 store refactor) | ✅ | — |
 | Star / archive / essentials | Star + archive toggles (persistent) | ✅ | — |
-| Multi-select + batch ops | GtkMultiSelection + batch bar (Star/Archive/Copy refs/Clear) | ✅ | — |
-| Sort options | Name/Path/Project sort dropdown (P2) | ✅ | — |
+| Multi-select + batch ops | GtkMultiSelection + batch bar (Star/Archive/Deploy to project…/Clear; copy-refs removed — copying lives in QuickCopy, Round 15) | ✅ | — |
+| Sort options | Name/Path sort dropdown (P2; Project sort + project filter removed in Round-16 store refactor) | ✅ | — |
 | Inspector: metadata, preview, references | Metadata + markdown Contents + References list (P3) | ✅ | — |
 | Annotations (points/redactions editor) | Snap redaction editor (P3) + skill annotations editor in Inspector (P4) | ✅ | — |
 | Reveal/open skill in editor/files | Reveal in Files via XdgOpener (P3) | ✅ | — |
-| Compact/comfortable density setting | Compact rows toggle persisted + applied (P5) | ✅ | — |
+| Compact/comfortable density setting | Compact rows toggle persisted + applied (P5; moved to its own Settings → Library card, Round 15) | ✅ | — |
 
 ## QuickCopy, Commands, Deploy
 

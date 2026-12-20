@@ -1,0 +1,672 @@
+# FigCraft transition inventory (generated — do not hand-edit)
+
+Source converted JSON SHA256: `4e5c19649cd923637c7bc5a8ff1c78428c8e4af3b80afbfc0ae0ef6c13757042`
+Total actions: 833 | distinct frame transitions: 516
+Action types: {'navigate': 248, 'openOverlay': 434, 'closeOverlay': 140, 'scrollTo': 11}
+Source frames: 142 | destination frames: 138
+
+Regenerate: `figcraft-cli convert design/figcraft/skill-manager-ui.figcraft <out>.json` then `python3 design/tla/extract_inventory.py <out>.json`.
+
+## Actions per source frame
+
+-  57  Settings — Skill source added
+-  55  Settings
+-  55  Settings — Portal unavailable
+-  55  Settings — Watching off
+-  29  QuickCopy
+-  28  QuickCopy — Symlink mode
+-  27  Dialog — Edit Command
+-  24  Library — Compact rows
+-  24  Library — Main Window
+-  20  Overlay — Accent dropdown
+-  20  Skill Packages — Updates
+-  20  Updates — Check failed
+-  20  Updates — Download failed
+-  20  Updates — Pull failed
+-  20  Updates — Update available
+-  19  Library — Detail · No preview
+-  16  QuickCopy — All skills 2/5
+-  16  QuickCopy — All skills 3/5
+-  16  QuickCopy — All skills 4/5
+-  15  Library — Search
+-  15  QuickCopy — All skills 1/5
+-  14  Library — No match
+-  13  Library — Starred only
+-  11  Snap to Project
+-  11  Snap — No capture yet
+-  11  Snap — copy failed
+-   8  QuickCopy — All skills 5/5
+-   8  Updates — Catalog (all)
+-   6  Overlay — Appearance dropdown
+-   5  Library — Empty
+-   5  QuickCopy — Clipboard history
+-   4  Dialog — Remove project confirmation
+-   4  File Chooser — Choose project folder
+-   4  File Chooser — Choose skill source folder
+-   4  File Chooser — Export diagnostics report
+-   4  File Chooser — Search
+-   3  Dialog — Bring to project
+-   3  Library — All skills 2/8
+-   3  Library — All skills 3/8
+-   3  Library — All skills 4/8
+-   3  Library — All skills 5/8
+-   3  Library — All skills 6/8
+-   3  Library — All skills 7/8
+-   3  Overlay — CommandEdited
+-   3  Overlay — PackageUpdated
+-   3  Overlay — Project select
+-   3  Overlay — ProjectAdded
+-   3  Overlay — ReportSaved
+-   3  Overlay — SourceAdded
+-   2  Dialog — Edit Package
+-   2  Library — All skills 1/8
+-   2  Library — All skills 8/8
+-   2  Overlay — CaptureFailed
+-   2  Overlay — CheckFailed
+-   2  Overlay — Collection dropdown
+-   2  Overlay — Command select
+-   2  Overlay — CompactOn
+-   2  Overlay — Deploy skill
+-   2  Overlay — DownloadFailed
+-   2  Overlay — HotkeysUnavailable
+-   2  Overlay — LastProjectRemoved
+-   2  Overlay — PullFailed
+-   2  Overlay — Rebind
+-   2  Overlay — Sort dropdown
+-   2  Overlay — StaleStatus
+-   2  Overlay — UpToDate
+-   2  Overlay — WatchingUnavailable
+-   1  Overlay — AccentSet
+-   1  Overlay — AddedToCollection
+-   1  Overlay — AddedToCommand
+-   1  Overlay — AlreadyStarred
+-   1  Overlay — AnnotationAdded
+-   1  Overlay — AppearanceSet
+-   1  Overlay — Archived
+-   1  Overlay — Capture
+-   1  Overlay — CaptureDisplayFailed
+-   1  Overlay — CaptureFirst
+-   1  Overlay — Checked
+-   1  Overlay — Collection select
+-   1  Overlay — CollectionCreated
+-   1  Overlay — CollectionMemberRemoved
+-   1  Overlay — CommandCreated
+-   1  Overlay — CommandNameEmpty
+-   1  Overlay — CompactOff
+-   1  Overlay — Copied
+-   1  Overlay — CopiedSnapCommand
+-   1  Overlay — CopyFailed
+-   1  Overlay — CouldNotSaveReport
+-   1  Overlay — Cropped
+-   1  Overlay — Deployed
+-   1  Overlay — DiagnosticsCopied
+-   1  Overlay — Downloaded
+-   1  Overlay — DrawRectFirst
+-   1  Overlay — FolderChooserFailed
+-   1  Overlay — FontReset
+-   1  Overlay — FontSet
+-   1  Overlay — HistoryCleared
+-   1  Overlay — InstallFailed
+-   1  Overlay — InstalledFromUrl
+-   1  Overlay — Isolate
+-   1  Overlay — LibraryUpdated
+-   1  Overlay — MarksCleared
+-   1  Overlay — NoCollectionProjectSelected
+-   1  Overlay — NoCollectionSelected
+-   1  Overlay — NoCommandSelected
+-   1  Overlay — NoForward
+-   1  Overlay — NoProjectSelected
+-   1  Overlay — NoSkillSelected
+-   1  Overlay — NoSnapProject
+-   1  Overlay — NotAFolder
+-   1  Overlay — NotDeployedYet
+-   1  Overlay — NothingToCheck
+-   1  Overlay — NothingToDeploy
+-   1  Overlay — NpxInstalled
+-   1  Overlay — NpxNote
+-   1  Overlay — PackageInstalled
+-   1  Overlay — PackageNameEmpty
+-   1  Overlay — PackageRemoved
+-   1  Overlay — PackageUpToDate
+-   1  Overlay — PackageUpdateAvailable
+-   1  Overlay — PasteSent
+-   1  Overlay — PickColourFirst
+-   1  Overlay — PullAlreadyUpToDate
+-   1  Overlay — PullUpdated
+-   1  Overlay — RebindCancelled
+-   1  Overlay — Redacted
+-   1  Overlay — RemoveFailed
+-   1  Overlay — Removed
+-   1  Overlay — RemovedCollection
+-   1  Overlay — RemovedFromCommand
+-   1  Overlay — Rescan
+-   1  Overlay — ResetAllShortcuts
+-   1  Overlay — RevealFailed
+-   1  Overlay — Revealed
+-   1  Overlay — SelectionCleared
+-   1  Overlay — ShortcutCaptured
+-   1  Overlay — ShortcutReset
+-   1  Overlay — SourceRemoved
+-   1  Overlay — SourceRescan
+-   1  Overlay — Starred
+-   1  Overlay — TaskAdded
+-   1  Overlay — TaskUpdated
+
+## Distinct transitions (src —type→ dst ×count)
+
+-   1  Dialog — Bring to project —navigate→ Library — Main Window
+-   1  Dialog — Bring to project —openOverlay→ Overlay — Deployed
+-   1  Dialog — Bring to project —openOverlay→ Overlay — Project select
+-  25  Dialog — Edit Command —closeOverlay→ None
+-   1  Dialog — Edit Command —navigate→ QuickCopy
+-   1  Dialog — Edit Command —openOverlay→ Overlay — CommandEdited
+-   1  Dialog — Edit Package —navigate→ Skill Packages — Updates
+-   1  Dialog — Edit Package —openOverlay→ Overlay — PackageUpdated
+-   2  Dialog — Remove project confirmation —navigate→ Settings
+-   2  Dialog — Remove project confirmation —openOverlay→ Overlay — LastProjectRemoved
+-   1  File Chooser — Choose project folder —navigate→ File Chooser — Search
+-   1  File Chooser — Choose project folder —navigate→ Settings
+-   1  File Chooser — Choose project folder —openOverlay→ Overlay — Chooser view
+-   1  File Chooser — Choose project folder —openOverlay→ Overlay — ProjectAdded
+-   1  File Chooser — Choose skill source folder —navigate→ File Chooser — Search
+-   1  File Chooser — Choose skill source folder —navigate→ Settings
+-   1  File Chooser — Choose skill source folder —openOverlay→ Overlay — Chooser view
+-   1  File Chooser — Choose skill source folder —openOverlay→ Overlay — SourceAdded
+-   1  File Chooser — Export diagnostics report —navigate→ File Chooser — Search
+-   1  File Chooser — Export diagnostics report —navigate→ Settings
+-   1  File Chooser — Export diagnostics report —openOverlay→ Overlay — Chooser view
+-   1  File Chooser — Export diagnostics report —openOverlay→ Overlay — ReportSaved
+-   1  File Chooser — Search —navigate→ File Chooser — Choose project folder
+-   1  File Chooser — Search —navigate→ Settings
+-   1  File Chooser — Search —openOverlay→ Overlay — Chooser view
+-   1  File Chooser — Search —openOverlay→ Overlay — NoForward
+-   1  Library — All skills 1/8 —navigate→ Library — All skills 2/8
+-   1  Library — All skills 1/8 —navigate→ Library — Main Window
+-   1  Library — All skills 2/8 —navigate→ Library — All skills 1/8
+-   1  Library — All skills 2/8 —navigate→ Library — All skills 3/8
+-   1  Library — All skills 2/8 —navigate→ Library — Main Window
+-   1  Library — All skills 3/8 —navigate→ Library — All skills 2/8
+-   1  Library — All skills 3/8 —navigate→ Library — All skills 4/8
+-   1  Library — All skills 3/8 —navigate→ Library — Main Window
+-   1  Library — All skills 4/8 —navigate→ Library — All skills 3/8
+-   1  Library — All skills 4/8 —navigate→ Library — All skills 5/8
+-   1  Library — All skills 4/8 —navigate→ Library — Main Window
+-   1  Library — All skills 5/8 —navigate→ Library — All skills 4/8
+-   1  Library — All skills 5/8 —navigate→ Library — All skills 6/8
+-   1  Library — All skills 5/8 —navigate→ Library — Main Window
+-   1  Library — All skills 6/8 —navigate→ Library — All skills 5/8
+-   1  Library — All skills 6/8 —navigate→ Library — All skills 7/8
+-   1  Library — All skills 6/8 —navigate→ Library — Main Window
+-   1  Library — All skills 7/8 —navigate→ Library — All skills 6/8
+-   1  Library — All skills 7/8 —navigate→ Library — All skills 8/8
+-   1  Library — All skills 7/8 —navigate→ Library — Main Window
+-   1  Library — All skills 8/8 —navigate→ Library — All skills 7/8
+-   1  Library — All skills 8/8 —navigate→ Library — Main Window
+-   3  Library — Compact rows —navigate→ Dialog — Bring to project
+-   3  Library — Compact rows —navigate→ Library — Search
+-   2  Library — Compact rows —navigate→ Library — Starred only
+-   1  Library — Compact rows —navigate→ QuickCopy
+-   1  Library — Compact rows —navigate→ Settings
+-   1  Library — Compact rows —navigate→ Skill Packages — Updates
+-   1  Library — Compact rows —openOverlay→ Overlay — AlreadyStarred
+-   2  Library — Compact rows —openOverlay→ Overlay — AnnotationAdded
+-   2  Library — Compact rows —openOverlay→ Overlay — Archived
+-   1  Library — Compact rows —openOverlay→ Overlay — Collection dropdown
+-   2  Library — Compact rows —openOverlay→ Overlay — Revealed
+-   1  Library — Compact rows —openOverlay→ Overlay — SelectionCleared
+-   1  Library — Compact rows —openOverlay→ Overlay — Sort dropdown
+-   2  Library — Compact rows —openOverlay→ Overlay — Starred
+-   1  Library — Compact rows —scrollTo→ Library — Compact rows
+-   2  Library — Detail · No preview —navigate→ Dialog — Bring to project
+-   3  Library — Detail · No preview —navigate→ Library — Main Window
+-   1  Library — Detail · No preview —navigate→ Library — Starred only
+-   1  Library — Detail · No preview —navigate→ QuickCopy
+-   1  Library — Detail · No preview —navigate→ Settings
+-   1  Library — Detail · No preview —navigate→ Skill Packages — Updates
+-   1  Library — Detail · No preview —openOverlay→ Overlay — AnnotationAdded
+-   2  Library — Detail · No preview —openOverlay→ Overlay — Archived
+-   1  Library — Detail · No preview —openOverlay→ Overlay — Collection dropdown
+-   2  Library — Detail · No preview —openOverlay→ Overlay — RevealFailed
+-   1  Library — Detail · No preview —openOverlay→ Overlay — Sort dropdown
+-   3  Library — Detail · No preview —openOverlay→ Overlay — Starred
+-   1  Library — Empty —navigate→ Library — Main Window
+-   1  Library — Empty —navigate→ QuickCopy
+-   2  Library — Empty —navigate→ Settings
+-   1  Library — Empty —navigate→ Skill Packages — Updates
+-   3  Library — Main Window —navigate→ Dialog — Bring to project
+-   3  Library — Main Window —navigate→ Library — Search
+-   2  Library — Main Window —navigate→ Library — Starred only
+-   1  Library — Main Window —navigate→ QuickCopy
+-   1  Library — Main Window —navigate→ Settings
+-   1  Library — Main Window —navigate→ Skill Packages — Updates
+-   2  Library — Main Window —openOverlay→ Overlay — AnnotationAdded
+-   2  Library — Main Window —openOverlay→ Overlay — Archived
+-   1  Library — Main Window —openOverlay→ Overlay — Collection dropdown
+-   2  Library — Main Window —openOverlay→ Overlay — Revealed
+-   1  Library — Main Window —openOverlay→ Overlay — SelectionCleared
+-   1  Library — Main Window —openOverlay→ Overlay — Sort dropdown
+-   3  Library — Main Window —openOverlay→ Overlay — Starred
+-   1  Library — Main Window —scrollTo→ Library — Main Window
+-   6  Library — No match —navigate→ Library — Main Window
+-   1  Library — No match —navigate→ Library — Search
+-   2  Library — No match —navigate→ Library — Starred only
+-   1  Library — No match —navigate→ QuickCopy
+-   1  Library — No match —navigate→ Settings
+-   1  Library — No match —navigate→ Skill Packages — Updates
+-   1  Library — No match —openOverlay→ Overlay — Collection dropdown
+-   1  Library — No match —openOverlay→ Overlay — Sort dropdown
+-   2  Library — Search —navigate→ Dialog — Bring to project
+-   4  Library — Search —navigate→ Library — Main Window
+-   1  Library — Search —navigate→ Library — No match
+-   2  Library — Search —navigate→ Library — Starred only
+-   1  Library — Search —navigate→ QuickCopy
+-   1  Library — Search —navigate→ Settings
+-   1  Library — Search —navigate→ Skill Packages — Updates
+-   1  Library — Search —openOverlay→ Overlay — AnnotationAdded
+-   1  Library — Search —openOverlay→ Overlay — Collection dropdown
+-   1  Library — Search —openOverlay→ Overlay — Sort dropdown
+-   2  Library — Starred only —navigate→ Dialog — Bring to project
+-   5  Library — Starred only —navigate→ Library — Main Window
+-   1  Library — Starred only —navigate→ QuickCopy
+-   1  Library — Starred only —navigate→ Settings
+-   1  Library — Starred only —navigate→ Skill Packages — Updates
+-   1  Library — Starred only —openOverlay→ Overlay — AnnotationAdded
+-   1  Library — Starred only —openOverlay→ Overlay — Collection dropdown
+-   1  Library — Starred only —openOverlay→ Overlay — Sort dropdown
+-  10  Overlay — Accent dropdown —closeOverlay→ None
+-  10  Overlay — Accent dropdown —openOverlay→ Overlay — AccentSet
+-   1  Overlay — AccentSet —closeOverlay→ None
+-   1  Overlay — AddedToCollection —closeOverlay→ None
+-   1  Overlay — AddedToCommand —closeOverlay→ None
+-   1  Overlay — AlreadyStarred —closeOverlay→ None
+-   1  Overlay — AnnotationAdded —closeOverlay→ None
+-   3  Overlay — Appearance dropdown —closeOverlay→ None
+-   3  Overlay — Appearance dropdown —openOverlay→ Overlay — AppearanceSet
+-   1  Overlay — AppearanceSet —closeOverlay→ None
+-   1  Overlay — Archived —closeOverlay→ None
+-   1  Overlay — Capture —closeOverlay→ None
+-   1  Overlay — CaptureDisplayFailed —closeOverlay→ None
+-   1  Overlay — CaptureFailed —closeOverlay→ None
+-   1  Overlay — CaptureFailed —navigate→ Snap — copy failed
+-   1  Overlay — CaptureFirst —closeOverlay→ None
+-   1  Overlay — CheckFailed —closeOverlay→ None
+-   1  Overlay — CheckFailed —navigate→ Updates — Check failed
+-   1  Overlay — Checked —closeOverlay→ None
+-   2  Overlay — Collection dropdown —closeOverlay→ None
+-   1  Overlay — Collection select —closeOverlay→ None
+-   1  Overlay — CollectionCreated —closeOverlay→ None
+-   1  Overlay — CollectionMemberRemoved —closeOverlay→ None
+-   2  Overlay — Command select —closeOverlay→ None
+-   1  Overlay — CommandCreated —closeOverlay→ None
+-   1  Overlay — CommandEdited —closeOverlay→ None
+-   1  Overlay — CommandEdited —navigate→ QuickCopy
+-   1  Overlay — CommandEdited —openOverlay→ Overlay — CommandNameEmpty
+-   1  Overlay — CommandNameEmpty —closeOverlay→ None
+-   1  Overlay — CompactOff —closeOverlay→ None
+-   1  Overlay — CompactOn —closeOverlay→ None
+-   1  Overlay — CompactOn —navigate→ Library — Compact rows
+-   1  Overlay — Copied —closeOverlay→ None
+-   1  Overlay — CopiedSnapCommand —closeOverlay→ None
+-   1  Overlay — CopyFailed —closeOverlay→ None
+-   1  Overlay — CouldNotSaveReport —closeOverlay→ None
+-   1  Overlay — Cropped —closeOverlay→ None
+-   2  Overlay — Deploy skill —closeOverlay→ None
+-   1  Overlay — Deployed —closeOverlay→ None
+-   1  Overlay — DiagnosticsCopied —closeOverlay→ None
+-   1  Overlay — DownloadFailed —closeOverlay→ None
+-   1  Overlay — DownloadFailed —navigate→ Updates — Download failed
+-   1  Overlay — Downloaded —closeOverlay→ None
+-   1  Overlay — DrawRectFirst —closeOverlay→ None
+-   1  Overlay — FolderChooserFailed —closeOverlay→ None
+-   1  Overlay — FontReset —closeOverlay→ None
+-   1  Overlay — FontSet —closeOverlay→ None
+-   1  Overlay — HistoryCleared —closeOverlay→ None
+-   1  Overlay — HotkeysUnavailable —closeOverlay→ None
+-   1  Overlay — HotkeysUnavailable —navigate→ Settings — Portal unavailable
+-   1  Overlay — InstallFailed —closeOverlay→ None
+-   1  Overlay — InstalledFromUrl —closeOverlay→ None
+-   1  Overlay — Isolate —closeOverlay→ None
+-   1  Overlay — LastProjectRemoved —closeOverlay→ None
+-   1  Overlay — LastProjectRemoved —navigate→ Library — Empty
+-   1  Overlay — LibraryUpdated —closeOverlay→ None
+-   1  Overlay — MarksCleared —closeOverlay→ None
+-   1  Overlay — NoCollectionProjectSelected —closeOverlay→ None
+-   1  Overlay — NoCollectionSelected —closeOverlay→ None
+-   1  Overlay — NoCommandSelected —closeOverlay→ None
+-   1  Overlay — NoForward —closeOverlay→ None
+-   1  Overlay — NoProjectSelected —closeOverlay→ None
+-   1  Overlay — NoSkillSelected —closeOverlay→ None
+-   1  Overlay — NoSnapProject —closeOverlay→ None
+-   1  Overlay — NotAFolder —closeOverlay→ None
+-   1  Overlay — NotDeployedYet —closeOverlay→ None
+-   1  Overlay — NothingToCheck —closeOverlay→ None
+-   1  Overlay — NothingToDeploy —closeOverlay→ None
+-   1  Overlay — NpxInstalled —closeOverlay→ None
+-   1  Overlay — NpxNote —closeOverlay→ None
+-   1  Overlay — PackageInstalled —closeOverlay→ None
+-   1  Overlay — PackageNameEmpty —closeOverlay→ None
+-   1  Overlay — PackageRemoved —closeOverlay→ None
+-   1  Overlay — PackageUpToDate —closeOverlay→ None
+-   1  Overlay — PackageUpdateAvailable —closeOverlay→ None
+-   1  Overlay — PackageUpdated —closeOverlay→ None
+-   1  Overlay — PackageUpdated —navigate→ Skill Packages — Updates
+-   1  Overlay — PackageUpdated —openOverlay→ Overlay — PackageNameEmpty
+-   1  Overlay — PasteSent —closeOverlay→ None
+-   1  Overlay — PickColourFirst —closeOverlay→ None
+-   3  Overlay — Project select —closeOverlay→ None
+-   1  Overlay — ProjectAdded —closeOverlay→ None
+-   1  Overlay — ProjectAdded —navigate→ Settings
+-   1  Overlay — ProjectAdded —openOverlay→ Overlay — FolderChooserFailed
+-   1  Overlay — PullAlreadyUpToDate —closeOverlay→ None
+-   1  Overlay — PullFailed —closeOverlay→ None
+-   1  Overlay — PullFailed —navigate→ Updates — Pull failed
+-   1  Overlay — PullUpdated —closeOverlay→ None
+-   1  Overlay — Rebind —closeOverlay→ None
+-   1  Overlay — Rebind —openOverlay→ Overlay — RebindCancelled
+-   1  Overlay — RebindCancelled —closeOverlay→ None
+-   1  Overlay — Redacted —closeOverlay→ None
+-   1  Overlay — RemoveFailed —closeOverlay→ None
+-   1  Overlay — Removed —closeOverlay→ None
+-   1  Overlay — RemovedCollection —closeOverlay→ None
+-   1  Overlay — RemovedFromCommand —closeOverlay→ None
+-   1  Overlay — ReportSaved —closeOverlay→ None
+-   1  Overlay — ReportSaved —navigate→ Settings
+-   1  Overlay — ReportSaved —openOverlay→ Overlay — CouldNotSaveReport
+-   1  Overlay — Rescan —closeOverlay→ None
+-   1  Overlay — ResetAllShortcuts —closeOverlay→ None
+-   1  Overlay — RevealFailed —closeOverlay→ None
+-   1  Overlay — Revealed —closeOverlay→ None
+-   1  Overlay — SelectionCleared —closeOverlay→ None
+-   1  Overlay — ShortcutCaptured —closeOverlay→ None
+-   1  Overlay — ShortcutReset —closeOverlay→ None
+-   2  Overlay — Sort dropdown —closeOverlay→ None
+-   1  Overlay — SourceAdded —closeOverlay→ None
+-   1  Overlay — SourceAdded —navigate→ Settings — Skill source added
+-   1  Overlay — SourceAdded —openOverlay→ Overlay — NotAFolder
+-   1  Overlay — SourceRemoved —closeOverlay→ None
+-   1  Overlay — SourceRescan —closeOverlay→ None
+-   1  Overlay — StaleStatus —closeOverlay→ None
+-   1  Overlay — StaleStatus —openOverlay→ Overlay — NothingToCheck
+-   1  Overlay — Starred —closeOverlay→ None
+-   1  Overlay — TaskAdded —closeOverlay→ None
+-   1  Overlay — TaskUpdated —closeOverlay→ None
+-   1  Overlay — UpToDate —closeOverlay→ None
+-   1  Overlay — UpToDate —openOverlay→ Overlay — NotDeployedYet
+-   1  Overlay — WatchingUnavailable —closeOverlay→ None
+-   1  Overlay — WatchingUnavailable —navigate→ Settings — Watching off
+-   1  QuickCopy —navigate→ Dialog — Edit Command
+-   1  QuickCopy —navigate→ Library — Main Window
+-   1  QuickCopy —navigate→ QuickCopy
+-   1  QuickCopy —navigate→ QuickCopy — Symlink mode
+-   1  QuickCopy —navigate→ Settings
+-   1  QuickCopy —navigate→ Skill Packages — Updates
+-   1  QuickCopy —navigate→ Snap — No capture yet
+-   1  QuickCopy —openOverlay→ Overlay — AddedToCommand
+-   1  QuickCopy —openOverlay→ Overlay — Checked
+-   1  QuickCopy —openOverlay→ Overlay — Command select
+-   1  QuickCopy —openOverlay→ Overlay — CommandCreated
+-   3  QuickCopy —openOverlay→ Overlay — Copied
+-   1  QuickCopy —openOverlay→ Overlay — Deploy skill
+-   1  QuickCopy —openOverlay→ Overlay — Deployed
+-   1  QuickCopy —openOverlay→ Overlay — HistoryCleared
+-   2  QuickCopy —openOverlay→ Overlay — Project select
+-   1  QuickCopy —openOverlay→ Overlay — PullUpdated
+-   6  QuickCopy —openOverlay→ Overlay — Reference formats
+-   1  QuickCopy —openOverlay→ Overlay — RemovedFromCommand
+-   1  QuickCopy —openOverlay→ Overlay — UpToDate
+-   1  QuickCopy —scrollTo→ QuickCopy
+-   1  QuickCopy — All skills 1/5 —navigate→ QuickCopy
+-   1  QuickCopy — All skills 1/5 —navigate→ QuickCopy — All skills 2/5
+-   1  QuickCopy — All skills 1/5 —navigate→ Snap — No capture yet
+-  12  QuickCopy — All skills 1/5 —openOverlay→ Overlay — Copied
+-   1  QuickCopy — All skills 2/5 —navigate→ QuickCopy
+-   1  QuickCopy — All skills 2/5 —navigate→ QuickCopy — All skills 1/5
+-   1  QuickCopy — All skills 2/5 —navigate→ QuickCopy — All skills 3/5
+-   1  QuickCopy — All skills 2/5 —navigate→ Snap — No capture yet
+-  12  QuickCopy — All skills 2/5 —openOverlay→ Overlay — Copied
+-   1  QuickCopy — All skills 3/5 —navigate→ QuickCopy
+-   1  QuickCopy — All skills 3/5 —navigate→ QuickCopy — All skills 2/5
+-   1  QuickCopy — All skills 3/5 —navigate→ QuickCopy — All skills 4/5
+-   1  QuickCopy — All skills 3/5 —navigate→ Snap — No capture yet
+-  12  QuickCopy — All skills 3/5 —openOverlay→ Overlay — Copied
+-   1  QuickCopy — All skills 4/5 —navigate→ QuickCopy
+-   1  QuickCopy — All skills 4/5 —navigate→ QuickCopy — All skills 3/5
+-   1  QuickCopy — All skills 4/5 —navigate→ QuickCopy — All skills 5/5
+-   1  QuickCopy — All skills 4/5 —navigate→ Snap — No capture yet
+-  12  QuickCopy — All skills 4/5 —openOverlay→ Overlay — Copied
+-   1  QuickCopy — All skills 5/5 —navigate→ QuickCopy
+-   1  QuickCopy — All skills 5/5 —navigate→ QuickCopy — All skills 4/5
+-   1  QuickCopy — All skills 5/5 —navigate→ Snap — No capture yet
+-   5  QuickCopy — All skills 5/5 —openOverlay→ Overlay — Copied
+-   1  QuickCopy — Clipboard history —navigate→ Library — Main Window
+-   1  QuickCopy — Clipboard history —navigate→ QuickCopy
+-   1  QuickCopy — Clipboard history —navigate→ Settings
+-   1  QuickCopy — Clipboard history —navigate→ Skill Packages — Updates
+-   1  QuickCopy — Clipboard history —navigate→ Snap — No capture yet
+-   1  QuickCopy — Symlink mode —navigate→ Library — Main Window
+-   1  QuickCopy — Symlink mode —navigate→ QuickCopy
+-   1  QuickCopy — Symlink mode —navigate→ QuickCopy — Symlink mode
+-   1  QuickCopy — Symlink mode —navigate→ Settings
+-   1  QuickCopy — Symlink mode —navigate→ Skill Packages — Updates
+-   1  QuickCopy — Symlink mode —navigate→ Snap — No capture yet
+-   1  QuickCopy — Symlink mode —openOverlay→ Overlay — Checked
+-   1  QuickCopy — Symlink mode —openOverlay→ Overlay — Command select
+-   1  QuickCopy — Symlink mode —openOverlay→ Overlay — CommandCreated
+-   3  QuickCopy — Symlink mode —openOverlay→ Overlay — Copied
+-   1  QuickCopy — Symlink mode —openOverlay→ Overlay — Deploy skill
+-   1  QuickCopy — Symlink mode —openOverlay→ Overlay — HistoryCleared
+-   1  QuickCopy — Symlink mode —openOverlay→ Overlay — NoCommandSelected
+-   1  QuickCopy — Symlink mode —openOverlay→ Overlay — NoSkillSelected
+-   1  QuickCopy — Symlink mode —openOverlay→ Overlay — NothingToDeploy
+-   2  QuickCopy — Symlink mode —openOverlay→ Overlay — Project select
+-   1  QuickCopy — Symlink mode —openOverlay→ Overlay — PullAlreadyUpToDate
+-   6  QuickCopy — Symlink mode —openOverlay→ Overlay — Reference formats
+-   1  QuickCopy — Symlink mode —openOverlay→ Overlay — StaleStatus
+-   1  QuickCopy — Symlink mode —scrollTo→ QuickCopy — Symlink mode
+-   3  Settings —navigate→ Dialog — Remove project confirmation
+-   1  Settings —navigate→ File Chooser — Choose project folder
+-   1  Settings —navigate→ File Chooser — Choose skill source folder
+-   1  Settings —navigate→ File Chooser — Export diagnostics report
+-   1  Settings —navigate→ Library — Main Window
+-   1  Settings —navigate→ QuickCopy
+-   1  Settings —navigate→ Skill Packages — Updates
+-   1  Settings —openOverlay→ Overlay — Accent dropdown
+-   1  Settings —openOverlay→ Overlay — AddedToCollection
+-   1  Settings —openOverlay→ Overlay — Appearance dropdown
+-   1  Settings —openOverlay→ Overlay — Collection select
+-   1  Settings —openOverlay→ Overlay — CollectionCreated
+-   3  Settings —openOverlay→ Overlay — CollectionMemberRemoved
+-   2  Settings —openOverlay→ Overlay — CompactOn
+-   1  Settings —openOverlay→ Overlay — CopiedSnapCommand
+-   1  Settings —openOverlay→ Overlay — DiagnosticsCopied
+-   1  Settings —openOverlay→ Overlay — FontReset
+-   1  Settings —openOverlay→ Overlay — FontSet
+-   2  Settings —openOverlay→ Overlay — Project select
+-  10  Settings —openOverlay→ Overlay — Rebind
+-   1  Settings —openOverlay→ Overlay — RemovedCollection
+-   3  Settings —openOverlay→ Overlay — Rescan
+-   1  Settings —openOverlay→ Overlay — ResetAllShortcuts
+-  10  Settings —openOverlay→ Overlay — ShortcutReset
+-   1  Settings —openOverlay→ Overlay — TaskAdded
+-   3  Settings —openOverlay→ Overlay — TaskUpdated
+-   1  Settings —scrollTo→ Settings
+-   3  Settings — Portal unavailable —navigate→ Dialog — Remove project confirmation
+-   1  Settings — Portal unavailable —navigate→ File Chooser — Choose project folder
+-   1  Settings — Portal unavailable —navigate→ File Chooser — Choose skill source folder
+-   1  Settings — Portal unavailable —navigate→ File Chooser — Export diagnostics report
+-   1  Settings — Portal unavailable —navigate→ Library — Main Window
+-   1  Settings — Portal unavailable —navigate→ QuickCopy
+-   1  Settings — Portal unavailable —navigate→ Skill Packages — Updates
+-   1  Settings — Portal unavailable —openOverlay→ Overlay — Accent dropdown
+-   1  Settings — Portal unavailable —openOverlay→ Overlay — Appearance dropdown
+-   1  Settings — Portal unavailable —openOverlay→ Overlay — Collection select
+-   1  Settings — Portal unavailable —openOverlay→ Overlay — CollectionCreated
+-   3  Settings — Portal unavailable —openOverlay→ Overlay — CollectionMemberRemoved
+-   2  Settings — Portal unavailable —openOverlay→ Overlay — CompactOn
+-   1  Settings — Portal unavailable —openOverlay→ Overlay — CopiedSnapCommand
+-   1  Settings — Portal unavailable —openOverlay→ Overlay — DiagnosticsCopied
+-   1  Settings — Portal unavailable —openOverlay→ Overlay — FontReset
+-   1  Settings — Portal unavailable —openOverlay→ Overlay — FontSet
+-   1  Settings — Portal unavailable —openOverlay→ Overlay — NoCollectionProjectSelected
+-   1  Settings — Portal unavailable —openOverlay→ Overlay — NoProjectSelected
+-   2  Settings — Portal unavailable —openOverlay→ Overlay — Project select
+-  10  Settings — Portal unavailable —openOverlay→ Overlay — Rebind
+-   1  Settings — Portal unavailable —openOverlay→ Overlay — RemovedCollection
+-   3  Settings — Portal unavailable —openOverlay→ Overlay — Rescan
+-   1  Settings — Portal unavailable —openOverlay→ Overlay — ResetAllShortcuts
+-  10  Settings — Portal unavailable —openOverlay→ Overlay — ShortcutReset
+-   3  Settings — Portal unavailable —openOverlay→ Overlay — TaskUpdated
+-   1  Settings — Portal unavailable —scrollTo→ Settings — Portal unavailable
+-   3  Settings — Skill source added —navigate→ Dialog — Remove project confirmation
+-   1  Settings — Skill source added —navigate→ File Chooser — Choose project folder
+-   1  Settings — Skill source added —navigate→ File Chooser — Choose skill source folder
+-   1  Settings — Skill source added —navigate→ File Chooser — Export diagnostics report
+-   1  Settings — Skill source added —navigate→ Library — Main Window
+-   1  Settings — Skill source added —navigate→ QuickCopy
+-   1  Settings — Skill source added —navigate→ Skill Packages — Updates
+-   1  Settings — Skill source added —openOverlay→ Overlay — Accent dropdown
+-   1  Settings — Skill source added —openOverlay→ Overlay — AddedToCollection
+-   1  Settings — Skill source added —openOverlay→ Overlay — Appearance dropdown
+-   1  Settings — Skill source added —openOverlay→ Overlay — Collection select
+-   1  Settings — Skill source added —openOverlay→ Overlay — CollectionCreated
+-   2  Settings — Skill source added —openOverlay→ Overlay — CollectionMemberRemoved
+-   2  Settings — Skill source added —openOverlay→ Overlay — CompactOn
+-   1  Settings — Skill source added —openOverlay→ Overlay — CopiedSnapCommand
+-   1  Settings — Skill source added —openOverlay→ Overlay — CopyFailed
+-   1  Settings — Skill source added —openOverlay→ Overlay — FontReset
+-   1  Settings — Skill source added —openOverlay→ Overlay — FontSet
+-   1  Settings — Skill source added —openOverlay→ Overlay — NoCollectionSelected
+-   2  Settings — Skill source added —openOverlay→ Overlay — Project select
+-   9  Settings — Skill source added —openOverlay→ Overlay — Rebind
+-   1  Settings — Skill source added —openOverlay→ Overlay — RemovedCollection
+-   3  Settings — Skill source added —openOverlay→ Overlay — Rescan
+-   1  Settings — Skill source added —openOverlay→ Overlay — ResetAllShortcuts
+-   1  Settings — Skill source added —openOverlay→ Overlay — ShortcutCaptured
+-  10  Settings — Skill source added —openOverlay→ Overlay — ShortcutReset
+-   1  Settings — Skill source added —openOverlay→ Overlay — SourceRemoved
+-   1  Settings — Skill source added —openOverlay→ Overlay — SourceRescan
+-   1  Settings — Skill source added —openOverlay→ Overlay — TaskAdded
+-   3  Settings — Skill source added —openOverlay→ Overlay — TaskUpdated
+-   1  Settings — Skill source added —scrollTo→ Settings — Skill source added
+-   3  Settings — Watching off —navigate→ Dialog — Remove project confirmation
+-   1  Settings — Watching off —navigate→ File Chooser — Choose project folder
+-   1  Settings — Watching off —navigate→ File Chooser — Choose skill source folder
+-   1  Settings — Watching off —navigate→ File Chooser — Export diagnostics report
+-   1  Settings — Watching off —navigate→ Library — Main Window
+-   1  Settings — Watching off —navigate→ QuickCopy
+-   1  Settings — Watching off —navigate→ Skill Packages — Updates
+-   1  Settings — Watching off —openOverlay→ Overlay — Accent dropdown
+-   1  Settings — Watching off —openOverlay→ Overlay — AddedToCollection
+-   1  Settings — Watching off —openOverlay→ Overlay — Appearance dropdown
+-   1  Settings — Watching off —openOverlay→ Overlay — Collection select
+-   1  Settings — Watching off —openOverlay→ Overlay — CollectionCreated
+-   3  Settings — Watching off —openOverlay→ Overlay — CollectionMemberRemoved
+-   2  Settings — Watching off —openOverlay→ Overlay — CompactOff
+-   1  Settings — Watching off —openOverlay→ Overlay — CopiedSnapCommand
+-   1  Settings — Watching off —openOverlay→ Overlay — DiagnosticsCopied
+-   1  Settings — Watching off —openOverlay→ Overlay — FontReset
+-   1  Settings — Watching off —openOverlay→ Overlay — FontSet
+-   2  Settings — Watching off —openOverlay→ Overlay — Project select
+-  10  Settings — Watching off —openOverlay→ Overlay — Rebind
+-   1  Settings — Watching off —openOverlay→ Overlay — RemovedCollection
+-   3  Settings — Watching off —openOverlay→ Overlay — Rescan
+-   1  Settings — Watching off —openOverlay→ Overlay — ResetAllShortcuts
+-  10  Settings — Watching off —openOverlay→ Overlay — ShortcutReset
+-   1  Settings — Watching off —openOverlay→ Overlay — TaskAdded
+-   3  Settings — Watching off —openOverlay→ Overlay — TaskUpdated
+-   1  Settings — Watching off —scrollTo→ Settings — Watching off
+-   3  Skill Packages — Updates —navigate→ Dialog — Edit Package
+-   1  Skill Packages — Updates —navigate→ Library — Main Window
+-   1  Skill Packages — Updates —navigate→ QuickCopy
+-   1  Skill Packages — Updates —navigate→ Settings
+-   1  Skill Packages — Updates —navigate→ Updates — Update available
+-   1  Skill Packages — Updates —openOverlay→ Overlay — CheckFailed
+-   1  Skill Packages — Updates —openOverlay→ Overlay — InstalledFromUrl
+-   1  Skill Packages — Updates —openOverlay→ Overlay — NpxInstalled
+-   2  Skill Packages — Updates —openOverlay→ Overlay — NpxNote
+-   1  Skill Packages — Updates —openOverlay→ Overlay — PackageInstalled
+-   1  Skill Packages — Updates —openOverlay→ Overlay — PackageRemoved
+-   1  Skill Packages — Updates —openOverlay→ Overlay — PackageUpdateAvailable
+-   1  Skill Packages — Updates —openOverlay→ Overlay — PullFailed
+-   1  Skill Packages — Updates —openOverlay→ Overlay — PullUpdated
+-   1  Skill Packages — Updates —openOverlay→ Overlay — RemoveFailed
+-   1  Skill Packages — Updates —openOverlay→ Overlay — Removed
+-   1  Skill Packages — Updates —scrollTo→ Skill Packages — Updates
+-   1  Snap to Project —navigate→ QuickCopy
+-   2  Snap to Project —openOverlay→ Overlay — Capture
+-   1  Snap to Project —openOverlay→ Overlay — CaptureFailed
+-   1  Snap to Project —openOverlay→ Overlay — Cropped
+-   1  Snap to Project —openOverlay→ Overlay — DrawRectFirst
+-   1  Snap to Project —openOverlay→ Overlay — MarksCleared
+-   1  Snap to Project —openOverlay→ Overlay — PasteSent
+-   2  Snap to Project —openOverlay→ Overlay — PickColourFirst
+-   1  Snap to Project —openOverlay→ Overlay — Project select
+-   2  Snap — No capture yet —navigate→ QuickCopy
+-   2  Snap — No capture yet —navigate→ Snap to Project
+-   5  Snap — No capture yet —openOverlay→ Overlay — CaptureFirst
+-   1  Snap — No capture yet —openOverlay→ Overlay — PasteSent
+-   1  Snap — No capture yet —openOverlay→ Overlay — Project select
+-   2  Snap — copy failed —navigate→ QuickCopy
+-   1  Snap — copy failed —openOverlay→ Overlay — Capture
+-   1  Snap — copy failed —openOverlay→ Overlay — CaptureDisplayFailed
+-   1  Snap — copy failed —openOverlay→ Overlay — Cropped
+-   2  Snap — copy failed —openOverlay→ Overlay — Isolate
+-   1  Snap — copy failed —openOverlay→ Overlay — MarksCleared
+-   1  Snap — copy failed —openOverlay→ Overlay — NoSnapProject
+-   1  Snap — copy failed —openOverlay→ Overlay — Project select
+-   1  Snap — copy failed —openOverlay→ Overlay — Redacted
+-   1  Updates — Catalog (all) —navigate→ Library — Main Window
+-   1  Updates — Catalog (all) —navigate→ QuickCopy
+-   1  Updates — Catalog (all) —navigate→ Settings
+-   1  Updates — Catalog (all) —navigate→ Skill Packages — Updates
+-   4  Updates — Catalog (all) —openOverlay→ Overlay — PackageInstalled
+-   3  Updates — Check failed —navigate→ Dialog — Edit Package
+-   1  Updates — Check failed —navigate→ Library — Main Window
+-   1  Updates — Check failed —navigate→ QuickCopy
+-   1  Updates — Check failed —navigate→ Settings
+-   1  Updates — Check failed —navigate→ Skill Packages — Updates
+-   2  Updates — Check failed —navigate→ Updates — Update available
+-   1  Updates — Check failed —openOverlay→ Overlay — CheckFailed
+-   1  Updates — Check failed —openOverlay→ Overlay — InstalledFromUrl
+-   2  Updates — Check failed —openOverlay→ Overlay — NpxNote
+-   1  Updates — Check failed —openOverlay→ Overlay — PackageInstalled
+-   1  Updates — Check failed —openOverlay→ Overlay — PullFailed
+-   3  Updates — Check failed —openOverlay→ Overlay — Removed
+-   1  Updates — Check failed —openOverlay→ Overlay — Rescan
+-   1  Updates — Check failed —scrollTo→ Updates — Check failed
+-   3  Updates — Download failed —navigate→ Dialog — Edit Package
+-   1  Updates — Download failed —navigate→ Library — Main Window
+-   1  Updates — Download failed —navigate→ QuickCopy
+-   1  Updates — Download failed —navigate→ Settings
+-   6  Updates — Download failed —navigate→ Skill Packages — Updates
+-   1  Updates — Download failed —openOverlay→ Overlay — Downloaded
+-   1  Updates — Download failed —openOverlay→ Overlay — InstallFailed
+-   2  Updates — Download failed —openOverlay→ Overlay — NpxNote
+-   1  Updates — Download failed —openOverlay→ Overlay — PackageInstalled
+-   3  Updates — Download failed —openOverlay→ Overlay — Removed
+-   3  Updates — Pull failed —navigate→ Dialog — Edit Package
+-   1  Updates — Pull failed —navigate→ Library — Main Window
+-   1  Updates — Pull failed —navigate→ QuickCopy
+-   1  Updates — Pull failed —navigate→ Settings
+-   1  Updates — Pull failed —navigate→ Skill Packages — Updates
+-   1  Updates — Pull failed —navigate→ Updates — Update available
+-   1  Updates — Pull failed —openOverlay→ Overlay — CheckFailed
+-   1  Updates — Pull failed —openOverlay→ Overlay — InstalledFromUrl
+-   2  Updates — Pull failed —openOverlay→ Overlay — NpxNote
+-   1  Updates — Pull failed —openOverlay→ Overlay — PackageInstalled
+-   1  Updates — Pull failed —openOverlay→ Overlay — PackageUpToDate
+-   1  Updates — Pull failed —openOverlay→ Overlay — PullFailed
+-   3  Updates — Pull failed —openOverlay→ Overlay — Removed
+-   1  Updates — Pull failed —openOverlay→ Overlay — Rescan
+-   1  Updates — Pull failed —scrollTo→ Updates — Pull failed
+-   3  Updates — Update available —navigate→ Dialog — Edit Package
+-   1  Updates — Update available —navigate→ Library — Main Window
+-   1  Updates — Update available —navigate→ QuickCopy
+-   1  Updates — Update available —navigate→ Settings
+-   5  Updates — Update available —navigate→ Skill Packages — Updates
+-   1  Updates — Update available —openOverlay→ Overlay — DownloadFailed
+-   1  Updates — Update available —openOverlay→ Overlay — InstalledFromUrl
+-   2  Updates — Update available —openOverlay→ Overlay — NpxNote
+-   1  Updates — Update available —openOverlay→ Overlay — PackageInstalled
+-   1  Updates — Update available —openOverlay→ Overlay — PullAlreadyUpToDate
+-   3  Updates — Update available —openOverlay→ Overlay — Removed

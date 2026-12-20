@@ -64,6 +64,20 @@ them on the host; all GTK compilation happens in `testing/Dockerfile.ui`
 8. **rmcp pin:** `rmcp`/`rmcp-macros` are exact-pinned (`=3.5.1`) in
    `crates/sm-mcp` — macro skew and structuredContent changes break newer
    versions. Bump both together with full revalidation.
+9. **FigCraft is the UI source of truth:** every `sm-ui` change (layout,
+   visibility, text, states, dialogs, toasts) must mirror
+   `design/figcraft/skill-manager-ui.figcraft` in the same change — update
+   the design first or alongside it, never ship UI that diverges from the
+   design; the app must look exactly like the FigCraft design. Re-export
+   the affected PNGs/`prototype.html` and record the round in
+   `design/figcraft/DESIGN-AUDIT.md`. After any UI or design change,
+   validate in both directions before claiming done: (a) convert the
+   design (`figcraft-cli convert …`) and run
+   `python3 design/figcraft/audit.py <converted.json>` — it must report
+   0 mismatches/overlaps/dead destinations; and (b) the rule-6 real-app
+   Xvfb screenshots, compared frame-by-frame against the FigCraft frames.
+   Fix mismatches on whichever side is wrong; report the audit output
+   and screenshots as evidence.
 
 ## Conventions
 

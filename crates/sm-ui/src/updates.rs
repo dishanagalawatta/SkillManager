@@ -50,6 +50,40 @@ pub fn is_npx_package(source_url: &str) -> bool {
     source_url.starts_with("npx:")
 }
 
+/// Tooltip for the Pull button: for npx packages it explains why
+/// there is nothing to pull; otherwise it names the action. Pure.
+pub fn pull_button_tooltip(is_npx: bool, package_name: &str) -> String {
+    if is_npx {
+        "npx packages have no git clone to pull".to_string()
+    } else {
+        format!("Pull latest changes for {package_name}")
+    }
+}
+
+/// Tooltip for the Check button: see [`pull_button_tooltip`]. Pure.
+pub fn check_button_tooltip(is_npx: bool, package_name: &str) -> String {
+    if is_npx {
+        "npx packages have no git remote to check".to_string()
+    } else {
+        format!("Check for updates to {package_name}")
+    }
+}
+
+/// Handler-side guard for per-package Pull/Check on npx packages.
+/// The FigCraft design shows one "NpxNote" overlay when either pill
+/// is clicked on an npx row (the pills stay clickable; DISABLED
+/// buttons could never produce that note). The note text is the
+/// design frame's verbatim copy for both actions. Returns `Some`
+/// when the action must be short-circuited, `None` for git packages.
+/// Pure.
+pub fn package_action_guard(source_url: &str, pull: bool) -> Option<String> {
+    let _ = pull; // both pills show the same design note
+    if !is_npx_package(source_url) {
+        return None;
+    }
+    Some("npx packages have no git clone to pull or remote to check.".to_string())
+}
+
 /// Validate an npx package spec (`owner/repo`): exactly one `/`,
 /// both parts non-empty, chars `[A-Za-z0-9._-]`, no `..` anywhere.
 /// Returns `(owner, repo)`. Pure.
@@ -475,6 +509,9 @@ pub enum UpdatesMsg {
     EditPackage(String),
     /// Edit-dialog Save: (package_id, name, url).
     PackageEditSave(String, String, String),
+    /// Edit dialog was closed (Cancel, WM close, or the close after a
+    /// successful save): clear the stored window/status slots.
+    PackageEditClosed,
     /// Per-package "Pull" clicked.
     PullPackage(String),
     /// "Install via npx" clicked (spec read from the entry).
@@ -482,6 +519,11 @@ pub enum UpdatesMsg {
     /// "Download <tag>" clicked (shown only when a newer release
     /// is known from the last check).
     DownloadClicked,
+    /// Re-read the installed packages from the source (sent by the
+    /// shell on navigating here, so installs/removals made while on
+    /// another page appear without a restart, mirroring Library's
+    /// refresh-on-navigate).
+    Refresh,
 }
 
 /// Transient feedback forwarded to the shell's toast overlay.
@@ -635,6 +677,16 @@ impl Updates {
         content.append(&action_row);
 
         window.set_child(Some(&content));
+        // Any close path (Cancel, WM close, save-success close) must
+        // clear the stored slots; the design's dialog-closed state is
+        // slot-free. Returning false lets GTK complete the close.
+        {
+            let closed_sender = sender.input_sender().clone();
+            window.connect_close_request(move |_| {
+                closed_sender.emit(UpdatesMsg::PackageEditClosed);
+                gtk4::glib::Propagation::Proceed
+            });
+        }
         self.edit_window = Some(window.clone());
         self.edit_status = Some(status);
         window.present();
@@ -708,17 +760,16 @@ fn package_row_widget(
         text_box.append(&detail_row);
     }
 
+    // npx rows keep Pull/Check clickable: the handlers short-circuit
+    // via `package_action_guard` and report the design's NpxNote text
+    // (see the guard's doc comment). Tooltips still explain up front.
     let is_npx = is_npx_package(&package.source_url);
     let pull_button = gtk4::Button::new();
     pull_button.set_label("Pull");
-    pull_button.set_sensitive(!is_npx);
     pull_button.add_css_class("sm-outline");
-    if is_npx {
-        pull_button.set_tooltip_text(Some("npx packages have no git clone to pull"));
-    }
     pull_button.set_valign(gtk4::Align::Center);
     let pull_accessible = format!("Pull latest changes for {}", package.name);
-    pull_button.set_tooltip_text(Some(&pull_accessible));
+    pull_button.set_tooltip_text(Some(&pull_button_tooltip(is_npx, &package.name)));
     pull_button.update_property(&[gtk4::accessible::Property::Label(&pull_accessible)]);
     let pull_id = package.id.clone();
     let pull_sender = sender.clone();
@@ -729,14 +780,10 @@ fn package_row_widget(
 
     let check_button = gtk4::Button::new();
     check_button.set_label("Check");
-    check_button.set_sensitive(!is_npx);
     check_button.add_css_class("sm-outline");
-    if is_npx {
-        check_button.set_tooltip_text(Some("npx packages have no git remote to check"));
-    }
     check_button.set_valign(gtk4::Align::Center);
     let check_accessible = format!("Check for updates to {}", package.name);
-    check_button.set_tooltip_text(Some(&check_accessible));
+    check_button.set_tooltip_text(Some(&check_button_tooltip(is_npx, &package.name)));
     check_button.update_property(&[gtk4::accessible::Property::Label(&check_accessible)]);
     let check_id = package.id.clone();
     let check_sender = sender.clone();
@@ -1221,6 +1268,9 @@ impl SimpleComponent for Updates {
 
     fn update(&mut self, msg: Self::Input, sender: ComponentSender<Self>) {
         match msg {
+            UpdatesMsg::Refresh => {
+                self.refresh_packages(sender.input_sender());
+            }
             UpdatesMsg::CheckClicked => {
                 let result = self.source.check_for_update();
                 self.update_tag = result.clone().ok().flatten();
@@ -1237,6 +1287,16 @@ impl SimpleComponent for Updates {
                     .find(|p| p.id == id)
                     .map(|p| p.name.clone())
                     .unwrap_or_else(|| "package".to_string());
+                if let Some(note) = self
+                    .package_rows
+                    .iter()
+                    .find(|p| p.id == id)
+                    .and_then(|p| package_action_guard(&p.source_url, true))
+                {
+                    self.status = note.clone();
+                    let _ = sender.output(UpdatesOutput::Toast(note));
+                    return;
+                }
                 match self.packages.pull_package(&id) {
                     Ok(text) => {
                         self.status = text;
@@ -1322,6 +1382,16 @@ impl SimpleComponent for Updates {
                 let _ = sender.output(UpdatesOutput::Toast(self.status.clone()));
             }
             UpdatesMsg::CheckPackage(id) => {
+                if let Some(note) = self
+                    .package_rows
+                    .iter()
+                    .find(|p| p.id == id)
+                    .and_then(|p| package_action_guard(&p.source_url, false))
+                {
+                    self.status = note.clone();
+                    let _ = sender.output(UpdatesOutput::Toast(note));
+                    return;
+                }
                 match self.packages.check_update(&id) {
                     Ok(text) => {
                         let new_update = if text.starts_with("Update available") {
@@ -1378,6 +1448,10 @@ impl SimpleComponent for Updates {
                         Err(error) => set_dialog_error(&error, &self.edit_status),
                     },
                 }
+            }
+            UpdatesMsg::PackageEditClosed => {
+                self.edit_window.take();
+                self.edit_status = None;
             }
         }
     }
@@ -1698,6 +1772,53 @@ mod tests {
         assert!(is_npx_package("npx:vercel-labs/skills"));
         assert!(!is_npx_package("https://github.com/x/y.git"));
         assert!(!is_npx_package(""));
+    }
+
+    #[test]
+    fn pull_and_check_tooltips_explain_npx_disabled_state() {
+        // Regression: the generic tooltip overwrote the npx
+        // explanation, leaving a disabled button with a misleading
+        // "action" tooltip.
+        assert_eq!(
+            pull_button_tooltip(true, "skills"),
+            "npx packages have no git clone to pull"
+        );
+        assert_eq!(
+            check_button_tooltip(true, "skills"),
+            "npx packages have no git remote to check"
+        );
+        assert_eq!(
+            pull_button_tooltip(false, "skills"),
+            "Pull latest changes for skills"
+        );
+        assert_eq!(
+            check_button_tooltip(false, "skills"),
+            "Check for updates to skills"
+        );
+    }
+
+    #[test]
+    fn package_action_guard_short_circuits_npx_pull_and_check() {
+        // Design (verified TLA+ backport, slice S7a): clicking Pull or
+        // Check on an npx row shows the NpxNote instead of running the
+        // git action; git rows are unaffected.
+        assert_eq!(
+            package_action_guard("npx:owner/repo", true).as_deref(),
+            Some("npx packages have no git clone to pull or remote to check.")
+        );
+        assert_eq!(
+            package_action_guard("npx:owner/repo", false).as_deref(),
+            Some("npx packages have no git clone to pull or remote to check.")
+        );
+        assert_eq!(
+            package_action_guard("https://github.com/x/y.git", true),
+            None
+        );
+        assert_eq!(
+            package_action_guard("https://github.com/x/y.git", false),
+            None
+        );
+        assert_eq!(package_action_guard("", true), None);
     }
 
     #[test]

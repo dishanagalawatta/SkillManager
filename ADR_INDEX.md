@@ -47,6 +47,7 @@
 | [ADR-0050](docs/adr/ADR-0050-verified-in-app-self-update.md) | Verified, Consent-Gated In-App Self-Update | Accepted | 2026-10-29 | @DIKKA |
 | [ADR-0051](docs/adr/ADR-0051-rust-wayland-rewrite.md) | Rust Rewrite for Ubuntu Wayland Only | Accepted | 2026-12-14 | @DIKKA |
 | [ADR-0052](docs/adr/ADR-0052-gtk-design-system-and-view-restyle.md) | GTK Design System and View Restyle | Accepted | 2026-12-17 | @DIKKA |
+| [ADR-0053](docs/adr/ADR-0053-tla-backport-of-figcraft-codesign.md) | TLA+ Backport of the FigCraft Co-design | Accepted | 2026-12-20 | @DIKKA |
 
 
 ## Template

@@ -45,12 +45,100 @@ prototype (ADR-0052):
   dialogs.
 - Library empty inventory now uses the full pane; the no-match state gained a
   **Clear search & filters** action that resets query, toggles and
-  project/collection filters.
+  the collection filter.
 - Design source, prototype exports and audit evidence live under
   `design/figcraft/` (`DESIGN-AUDIT.md` Round 12).
 - Verified in the Ubuntu 24.04 container: 152 `sm-ui` tests pass, clippy
   `-D warnings` clean, fmt clean; real views screenshotted under Xvfb.
   Moderated participant usability testing remains outstanding.
+
+### Fixed — copy actions belong to QuickCopy; Library settings card
+
+- **Library no longer copies references.** The inspector “Copy reference”
+  and batch-bar “Copy references” buttons were QuickCopy's job sitting in
+  the Library section, hardcoded to Claude Code format with no way to
+  pick a client format. Both are removed (with their handlers, helpers
+  and the `LibrarySource::record_history` recording path), so reference
+  copying happens only in QuickCopy, feeding its clipboard history.
+- **Compact rows moved out of Appearance.** The persisted Library density
+  switch (“Use tighter Library rows”) now sits in its own **Library**
+  card in Settings, immediately below Appearance; behaviour unchanged.
+- FigCraft design updated to match (`design/figcraft/`, DESIGN-AUDIT
+  Round 15): Library frames lost both copy buttons (footer/batch bars
+  re-flowed), the orphaned `CopiedReferences` overlay was deleted, and
+  all four Settings frames gained the Library card. Container gate:
+  149 `sm-ui` tests pass (3 copy-helper tests removed with the code).
+
+### Fixed — Library is a project-agnostic store with bring-to-project
+
+- **Library disconnected from projects.** The Rust rewrite had turned
+  project into a browsing dimension (an “All projects” filter, a
+  Sort-by-Project option, and “<project> · vX” inspector labels) over
+  what was always a unified store. All three are removed (model, view
+  and tests); the inspector meta is version-only, and Settings copy no
+  longer promises skills appear “under the project name”. Collections
+  (store shelves) and the Snap-to-Project picker (a destination) stay.
+- **Bring-to-project restored in Library** (the legacy flow): inspector
+  “Deploy…” and batch-bar “Deploy to project…” open a “Bring to
+  project” dialog (target project + Copy/Symlink mode) that deploys via
+  the same store helper as QuickCopy's Deploy — per-skill continue-on-
+  error with a summarised status. QuickCopy's Deploy section is unchanged.
+- FigCraft updated to match (`design/figcraft/`, DESIGN-AUDIT Round 16):
+  filter row re-flowed to Sort + Collections, Sort overlay lost its
+  Project option, Project-dropdown overlay deleted, new Bring-to-project
+  dialog frame wired from the Library Deploy buttons. Container gate:
+  152 `sm-ui` tests pass.
+
+### Fixed — refresh-on-navigate, package removal reclaims disk, shortcut rows
+
+- **QuickCopy and Updates refresh on navigate.** Like Library, both
+  pages now re-read their source-backed inventory when selected
+  (projects/skills/commands/history; installed packages), preserving
+  QuickCopy dropdown selections by id — installs, removals and
+  Settings changes made while on another page appear without a restart.
+- **Removing a package deletes its cloned folder.** Package removal
+  now reclaims `dest_root/<name>` on disk (sanitized display name for
+  git packages, `<owner>-<repo>` for npx) before deleting the row; a
+  removal failure leaves the row untouched for retry. Previously only
+  the row was deleted and the files were orphaned.
+- **System-wide shortcut rows no longer vanish.** The shortcut
+  editor's refresh path rebuilt rows from in-app actions only, so the
+  three portal hotkey rows disappeared after the first rebind/reset.
+  Both fill paths now share `all_shortcut_rows`.
+- **Smaller Settings/Updates fixes.** Removing a project asks with a
+  destructive confirmation first (removal unindexes its skills);
+  diagnostics report-export chooser failures surface as status + toast
+  instead of vanishing silently; disabled npx Pull/Check buttons now
+  keep their explanatory tooltips (“npx packages have no git clone /
+  remote …”) instead of the generic action tooltip overwriting them.
+- FigCraft DESIGN-AUDIT Rounds 13–14 (deep/exhaustive source-to-design
+  audit: 106 → 145 frames, all toast/dropdown/dialog states) landed
+  with this batch. Container gate: 156 `sm-ui` tests pass, clippy
+  `-D warnings` clean; host `cargo fmt --check` clean.
+
+
+### Changed — TLA+ backport of the FigCraft co-design; UI alignment fixes
+
+The FigCraft co-design is now also an executable TLA+ model
+(`design/tla/SkillManagerUI.tla`, ADR-0053): scripted inventory extraction
+(833 actions), TLC bounded safety suites, 31/31 frame-reachability probes
+and an abstract toast/rebind liveness check (evidence in
+`design/tla/evidence/`). `design/tla/TRACEABILITY.md` maps every frame and
+overlay to model actions and Rust symbols, with a drift register. Code was
+refactored slice-by-slice to match the verified design:
+
+- npx Pull/Check pills are clickable again and report the design's
+  NpxNote text (were insensitive); dialogs clear their stored
+  window/status slots on WM close; Snap-to-Project is single-instance;
+  toasts replace instead of queueing (single-overlay model); ~19
+  success/guard outcomes that only set the status line now emit their
+  design toasts; annotation-add and task-toggle report feedback;
+  single-skill deploy reads “Deployed: <dest>”.
+- Verified in the Ubuntu 24.04 container: 157 `sm-ui` tests pass,
+  clippy `-D warnings` clean, fmt clean; real app driven in headless
+  sway (Snap dialog single-instance + close, rapid-toast lifecycle)
+  with screenshots inspected. Canonical FigCraft snapshot committed
+  with the audit rounds that used it (DESIGN-AUDIT Addenda 1–5).
 
 ## [2.15.2] - 2026-12-07
 

@@ -80,6 +80,9 @@ fn client_logo_image(client: ClientKind) -> gtk4::Image {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QuickCopyOutput {
     Toast(String),
+    /// Heading "Snap" button clicked: ask the shell to open the
+    /// Snap-to-Project dialog (owned by the Library component).
+    OpenSnap,
 }
 
 /// Initialisation payload: the data sources the view reads through.
@@ -122,11 +125,21 @@ pub enum QuickCopyMsg {
     ClearHistoryClicked,
     /// Per-project "Pull" in the deploy overview (project id).
     PullProject(String),
+    /// Heading "Snap" button clicked.
+    OpenSnapClicked,
     /// Commands "Edit" clicked (opens the edit dialog for the
     /// currently selected command).
     EditCommandClicked,
     /// Command edit-dialog Save: (command_id, name, icon).
     CommandEditSave(String, String, Option<String>),
+    /// Edit-command dialog closed (Cancel, WM close, or the close
+    /// after a successful save): clear the stored window/status slots.
+    CommandEditClosed,
+    /// Re-read projects/skills/commands/history from the source
+    /// (sent by the shell on navigating here, so changes made while
+    /// on another page — e.g. Settings add-project — appear without
+    /// a restart, mirroring Library's refresh-on-navigate).
+    Refresh,
 }
 
 pub struct QuickCopy {
@@ -158,6 +171,11 @@ pub struct QuickCopy {
     deploy_symlink: bool,
     command_skills_list: gtk4::FlowBox,
     commands_dropdown: gtk4::DropDown,
+    /// Dropdown handles kept so `Refresh` can rebuild their models
+    /// in place (project picker + both deploy pickers).
+    project_dropdown: gtk4::DropDown,
+    deploy_skill_dropdown: gtk4::DropDown,
+    deploy_project_dropdown: gtk4::DropDown,
     header_count_text: String,
     command_entry: gtk4::Entry,
     history_list: gtk4::ListBox,
@@ -181,6 +199,79 @@ impl QuickCopy {
 
     fn selected_command_row(&self) -> Option<&CommandRow> {
         self.command_rows.get(self.selected_command)
+    }
+
+    /// Refresh-on-navigate: rebuild every source-backed list from the
+    /// source (projects, per-project skills, deploy pickers, commands,
+    /// history, header count), preserving dropdown selections by id
+    /// where the entry still exists.
+    fn refresh_inventory(&mut self, sender: &relm4::Sender<QuickCopyMsg>) {
+        let selected_project_id = self
+            .projects
+            .get(self.project_dropdown.selected() as usize)
+            .map(|p| p.id.clone());
+        let deploy_skill_id = self
+            .all_skills
+            .get(self.selected_deploy_skill)
+            .map(|s| s.id.clone());
+        let deploy_project_id = self
+            .projects
+            .get(self.selected_deploy_project)
+            .map(|p| p.id.clone());
+
+        self.projects = self.source.projects();
+        let project_idx = selected_project_id
+            .as_deref()
+            .and_then(|id| self.projects.iter().position(|p| p.id == id))
+            .unwrap_or(0);
+        let project_labels: Vec<String> = self.projects.iter().map(|p| p.name.clone()).collect();
+        fill_dropdown(&self.project_dropdown, &project_labels, project_idx);
+
+        self.skills = self.skills_for_project(project_idx);
+        self.selected_skill_idx = 0;
+        self.status.clear();
+        fill_skills_list(&self.skills_list, &self.skills, 0, sender);
+
+        self.all_skills = self.source.all_skills();
+        let skill_labels: Vec<String> = self.all_skills.iter().map(|s| s.name.clone()).collect();
+        let skill_idx = deploy_skill_id
+            .as_deref()
+            .and_then(|id| self.all_skills.iter().position(|s| s.id == id))
+            .unwrap_or(0);
+        self.selected_deploy_skill = if skill_labels.is_empty() {
+            0
+        } else {
+            skill_idx.min(skill_labels.len() - 1)
+        };
+        fill_dropdown(
+            &self.deploy_skill_dropdown,
+            &skill_labels,
+            self.selected_deploy_skill,
+        );
+
+        let deploy_project_idx = deploy_project_id
+            .as_deref()
+            .and_then(|id| self.projects.iter().position(|p| p.id == id))
+            .unwrap_or(0);
+        self.selected_deploy_project = if project_labels.is_empty() {
+            0
+        } else {
+            deploy_project_idx.min(project_labels.len() - 1)
+        };
+        fill_dropdown(
+            &self.deploy_project_dropdown,
+            &project_labels,
+            self.selected_deploy_project,
+        );
+
+        self.header_count_text = format!(
+            "{} skills · {} projects",
+            self.all_skills.len(),
+            self.projects.len()
+        );
+        self.refresh_commands(sender);
+        self.refresh_history(sender);
+        self.clear_sync_summaries(sender);
     }
 
     fn refresh_commands(&mut self, sender: &relm4::Sender<QuickCopyMsg>) {
@@ -335,6 +426,16 @@ impl QuickCopy {
         content.append(&action_row);
 
         window.set_child(Some(&content));
+        // Any close path (Cancel, WM close, save-success close) must
+        // clear the stored slots; the design's dialog-closed state is
+        // slot-free. Returning false lets GTK complete the close.
+        {
+            let closed_sender = sender.input_sender().clone();
+            window.connect_close_request(move |_| {
+                closed_sender.emit(QuickCopyMsg::CommandEditClosed);
+                gtk4::glib::Propagation::Proceed
+            });
+        }
         self.command_edit_window = Some(window.clone());
         self.command_edit_status = Some(status);
         window.present();
@@ -662,6 +763,31 @@ impl SimpleComponent for QuickCopy {
                     set_valign: gtk::Align::Center,
                     add_css_class: "caption",
                     add_css_class: "sm-page-subtitle",
+                },
+
+                gtk::Button {
+                    add_css_class: "sm-outline",
+                    set_tooltip_text: Some("Capture a screenshot into a project"),
+                    connect_clicked[sender] => move |_| {
+                        sender.input(QuickCopyMsg::OpenSnapClicked);
+                    },
+                    #[wrap(Some)]
+                    set_child = &gtk::Box {
+                        set_orientation: gtk::Orientation::Horizontal,
+                        set_spacing: 6,
+                        set_halign: gtk::Align::Center,
+
+                        // No "camera-symbolic" in Adwaita;
+                        // camera-photo is the verified equivalent.
+                        gtk::Image {
+                            set_icon_name: Some("camera-photo-symbolic"),
+                            set_valign: gtk::Align::Center,
+                            set_accessible_role: gtk::AccessibleRole::Presentation,
+                        },
+                        gtk::Label {
+                            set_label: "Snap",
+                        },
+                    },
                 },
             },
 
@@ -1130,6 +1256,9 @@ impl SimpleComponent for QuickCopy {
             deploy_symlink: false,
             command_skills_list: command_skills_box_widget.clone(),
             commands_dropdown: commands_dropdown_widget.clone(),
+            project_dropdown: project_dropdown_widget.clone(),
+            deploy_skill_dropdown: deploy_skill_dropdown_widget.clone(),
+            deploy_project_dropdown: deploy_project_dropdown_widget.clone(),
             header_count_text,
             command_entry: command_entry_widget.clone(),
             history_list: history_box_widget.clone(),
@@ -1197,6 +1326,9 @@ impl SimpleComponent for QuickCopy {
                     let _ = sender.output(QuickCopyOutput::Toast(self.status.clone()));
                 }
             }
+            QuickCopyMsg::Refresh => {
+                self.refresh_inventory(sender.input_sender());
+            }
             QuickCopyMsg::SkillActivated(index) => {
                 self.selected_skill_idx = index as usize;
                 highlight_selected_skill(&self.skills_list, index as usize);
@@ -1209,6 +1341,7 @@ impl SimpleComponent for QuickCopy {
                 Ok(new_id) => {
                     self.command_entry.set_text("");
                     self.status = format!("Created command '{}'.", name.trim());
+                    let _ = sender.output(QuickCopyOutput::Toast(self.status.clone()));
                     self.refresh_commands(sender.input_sender());
                     if let Some(position) = self.command_rows.iter().position(|c| c.id == new_id) {
                         self.selected_command = position;
@@ -1226,10 +1359,12 @@ impl SimpleComponent for QuickCopy {
             QuickCopyMsg::AddSelectedSkillToCommand => {
                 let Some(skill_id) = self.selected_skill_id() else {
                     self.status = "No skill selected.".to_string();
+                    let _ = sender.output(QuickCopyOutput::Toast(self.status.clone()));
                     return;
                 };
                 let Some(command_id) = self.selected_command_row().map(|c| c.id.clone()) else {
                     self.status = "No command selected.".to_string();
+                    let _ = sender.output(QuickCopyOutput::Toast(self.status.clone()));
                     return;
                 };
                 let skill_name = skill_display_name(&skill_id, &self.skills, &self.all_skills);
@@ -1240,6 +1375,7 @@ impl SimpleComponent for QuickCopy {
                 match self.commands_source.add_skills(&command_id, &[skill_id]) {
                     Ok(()) => {
                         self.status = format!("Added {skill_name} to {command_name}.");
+                        let _ = sender.output(QuickCopyOutput::Toast(self.status.clone()));
                         self.refresh_commands(sender.input_sender());
                     }
                     Err(error) => self.status = error,
@@ -1248,12 +1384,14 @@ impl SimpleComponent for QuickCopy {
             QuickCopyMsg::RemoveCommandSkill(skill_id) => {
                 let Some(command_id) = self.selected_command_row().map(|c| c.id.clone()) else {
                     self.status = "No command selected.".to_string();
+                    let _ = sender.output(QuickCopyOutput::Toast(self.status.clone()));
                     return;
                 };
                 let display = skill_display_name(&skill_id, &self.skills, &self.all_skills);
                 match self.commands_source.remove_skill(&command_id, &skill_id) {
                     Ok(()) => {
                         self.status = format!("Removed {display}.");
+                        let _ = sender.output(QuickCopyOutput::Toast(self.status.clone()));
                         self.refresh_commands(sender.input_sender());
                     }
                     Err(error) => self.status = error,
@@ -1287,6 +1425,7 @@ impl SimpleComponent for QuickCopy {
                     }
                     _ => self.status = "Nothing to check yet.".to_string(),
                 }
+                let _ = sender.output(QuickCopyOutput::Toast(self.status.clone()));
             }
             QuickCopyMsg::DeployClicked => {
                 self.clear_sync_summaries(sender.input_sender());
@@ -1329,11 +1468,15 @@ impl SimpleComponent for QuickCopy {
                 self.refresh_sync_summaries(sender.input_sender());
                 let _ = sender.output(QuickCopyOutput::Toast(self.status.clone()));
             }
+            QuickCopyMsg::OpenSnapClicked => {
+                let _ = sender.output(QuickCopyOutput::OpenSnap);
+            }
             QuickCopyMsg::EditCommandClicked => {
                 if let Some(command) = self.selected_command_row().cloned() {
                     self.open_command_edit(&command, &sender);
                 } else {
                     self.status = "No command selected.".to_string();
+                    let _ = sender.output(QuickCopyOutput::Toast(self.status.clone()));
                 }
             }
             QuickCopyMsg::CommandEditSave(id, name, icon) => {
@@ -1360,6 +1503,10 @@ impl SimpleComponent for QuickCopy {
                         let _ = sender.output(QuickCopyOutput::Toast(self.status.clone()));
                     }
                 }
+            }
+            QuickCopyMsg::CommandEditClosed => {
+                self.command_edit_window.take();
+                self.command_edit_status = None;
             }
             QuickCopyMsg::HistoryEntryClicked(text) => {
                 let result = self.source.copy_history_text(&text);
