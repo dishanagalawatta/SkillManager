@@ -27,7 +27,7 @@ jobs:
     name: host (fmt/clippy/test, no GTK)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install sm-platform C deps (dbus, openssl)
         run: |
           sudo apt-get update
@@ -47,7 +47,7 @@ jobs:
     name: ui container (GTK 4.14 / libadwaita 1.5)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build/test sm-ui in Ubuntu 24.04 container
         run: bash testing/build-ui.sh
 
@@ -55,11 +55,11 @@ jobs:
     name: package (.deb, AppImage best-effort)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build .deb with testing/build-package.sh
         run: bash testing/build-package.sh
       - name: Upload packages
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: skill-manager-packages
           path: |
